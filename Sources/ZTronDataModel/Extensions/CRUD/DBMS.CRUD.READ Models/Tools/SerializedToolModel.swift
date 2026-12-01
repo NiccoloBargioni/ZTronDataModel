@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 /// - `TOOL(name, position, assetsImageName, tab, map, game)`
@@ -108,7 +107,7 @@ public final class SerializedToolModel: Hashable, Sendable, ObservableObject {
     }
     
     public final class WritableDraft {
-        weak private var owner: SerializedToolModel?
+        private let owner: SerializedToolModel
         private var position: Int
         private var name: String
         private var assetsImageName: String
@@ -143,14 +142,11 @@ public final class SerializedToolModel: Hashable, Sendable, ObservableObject {
         }
         
         public final func getPreviousPosition() -> Int {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `position`.")
-            }
-            return owner.position
+            return self.owner.position
         }
         
         @discardableResult public final func withName(_ newName: String) -> Self {
-            if self.name != newName {
+            if self.name != newName.lowercased() {
                 self.name = newName.lowercased()
                 self.didNameUpdate = true
             }
@@ -162,10 +158,7 @@ public final class SerializedToolModel: Hashable, Sendable, ObservableObject {
         }
         
         public final func getPreviousName() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `name`.")
-            }
-            return owner.name
+            return self.owner.name
         }
 
         
@@ -182,14 +175,11 @@ public final class SerializedToolModel: Hashable, Sendable, ObservableObject {
         }
         
         public final func getPreviousAssetsImageName() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `assetsImageName`.")
-            }
-            return owner.assetsImageName
+            return self.owner.assetsImageName
         }
         
         @discardableResult public final func withTab(_ newTab: String) -> Self {
-            if self.tab != newTab {
+            if self.tab != newTab.lowercased() {
                 self.tab = newTab.lowercased()
                 self.didTabUpdate = true
             }
@@ -201,8 +191,7 @@ public final class SerializedToolModel: Hashable, Sendable, ObservableObject {
         }
         
         internal final func getPreviousTab() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.getTab()
+            return self.owner.getTab()
         }
         
         @discardableResult public final func withIsSolver(_ isSolver: Bool) -> Self {
@@ -222,8 +211,7 @@ public final class SerializedToolModel: Hashable, Sendable, ObservableObject {
         }
         
         internal final func wasSolver() -> Bool {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner._isSolver
+            return self.owner._isSolver
         }
         
         public final func getTab() -> String {
@@ -244,27 +232,21 @@ public final class SerializedToolModel: Hashable, Sendable, ObservableObject {
         
         
         public final func getMap() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `map`.")
-            }
-            return owner.map
+            return self.owner.map
         }
         
         public final func getGame() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `game`.")
-            }
-            return owner.game
+            return self.owner.game
         }
 
         
         internal final func getImmutableCopy() -> SerializedToolModel {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to mutable parent of type \(String(describing: SerializedToolModel.self))") }
+            let owner = self.owner
             return SerializedToolModel(
                 name: self.name,
                 position: self.position,
                 assetsImageName: self.assetsImageName,
-                isSolver: owner._isSolver,
+                isSolver: self._isSolver,
                 tab: self.tab,
                 map: owner.map,
                 game: owner.game

@@ -1,6 +1,5 @@
 import Foundation
 import SQLite
-import SQLite3
 
 public final class SerializedLabelModel: ReadImageOptional {
     private let label: String
@@ -36,7 +35,7 @@ public final class SerializedLabelModel: ReadImageOptional {
         tab: String,
         map: String,
         game: String
-    ) {
+    ) throws {
         self.label = label
         self._isActive = isActive
         self.icon = icon
@@ -52,7 +51,7 @@ public final class SerializedLabelModel: ReadImageOptional {
 
         if !((x == nil && y == nil && w == nil && h == nil) ||
              (x != nil && y != nil && w != nil && h != nil)) {
-            fatalError("x,y,w,h must either be all nil or all not nil for image \(image)")
+            throw SQLQueryError.readError(reason: "x,y,w,h must either be all nil or all not nil for image \(image)")
         }
         
         if let x = x, let y = y, let w = w, let h = h {
@@ -72,10 +71,10 @@ public final class SerializedLabelModel: ReadImageOptional {
         self.game = game
     }
     
-    convenience internal init(_ fromRow: Row) {
+    convenience internal init(_ fromRow: Row) throws {
         let labelModel = DBMS.label
         
-        self.init(
+        try self.init(
             label: fromRow[labelModel.labelColumn],
             isActive: fromRow[labelModel.isActiveColumn],
             icon: fromRow[labelModel.iconColumn],
@@ -97,12 +96,13 @@ public final class SerializedLabelModel: ReadImageOptional {
     }
     
     public func hash(into hasher: inout Hasher) {
+        hasher.combine(self.label)
         hasher.combine(self.image)
         hasher.combine(self.gallery)
     }
     
     public static func == (lhs: SerializedLabelModel, rhs: SerializedLabelModel) -> Bool {
-        return lhs.image == rhs.image && lhs.gallery == rhs.gallery && lhs.tool == rhs.tool &&
+        return lhs.label == rhs.label && lhs.image == rhs.image && lhs.gallery == rhs.gallery && lhs.tool == rhs.tool &&
             lhs.tab == rhs.tab && lhs.map == rhs.map && lhs.game == rhs.game
     }
     

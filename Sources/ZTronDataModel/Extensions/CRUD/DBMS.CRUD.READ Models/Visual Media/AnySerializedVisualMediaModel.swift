@@ -8,6 +8,8 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
     private let description: String?
     private let position: Int?
     private let searchLabel: String?
+    /// `true` if `searchLabel` replaces the base's, even when it's `nil` (a draft cleared it).
+    private let overridesSearchLabel: Bool
     
     
     internal init(
@@ -18,6 +20,7 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
         self.description = nil
         self.position = nil
         self.searchLabel = nil
+        self.overridesSearchLabel = false
     }
     
     private init(
@@ -32,6 +35,7 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
         self.description = description.lowercased()
         self.position = position
         self.searchLabel = searchLabel?.lowercased()
+        self.overridesSearchLabel = true
     }
     
     public func getName() -> String {
@@ -47,7 +51,7 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
     }
     
     public func getSearchLabel() -> String? {
-        return self.searchLabel ?? base.getSearchLabel()
+        return self.overridesSearchLabel ? self.searchLabel : base.getSearchLabel()
     }
     
     public func getGallery() -> String {
@@ -83,9 +87,10 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
         return lhs.getName() == rhs.getName() && lhs.getGame() == rhs.getGame() && lhs.getMap() == rhs.getMap() && lhs.getTab() == rhs.getTab() && lhs.getTool() == rhs.getTool()
     }
 
+    /// Hashes a subset of what `==` compares, through the same getters, so that equal values hash equally.
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(base.getName())
-        hasher.combine(base.getMap())
+        hasher.combine(self.getName())
+        hasher.combine(self.getMap())
     }
     
     public final func getMutableCopy() -> AnySerializedVisualMediaModel.AnyWritableDraft {
@@ -94,25 +99,20 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
  
     public final class AnyWritableDraft: SerializedVisualMediaModelWritableDraft {
         public func getPreviousDescription() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.description!
+            return self.owner.getDescription()
         }
         
         public func getPreviousPosition() -> Int {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.position!
+            return self.owner.getPosition()
         }
         
         public func getPreviousSearchLabel() -> String? {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.searchLabel!
+            return self.owner.getSearchLabel()
         }
         
         
         public func getImmutableCopy() -> AnySerializedVisualMediaModel {
-            guard let owner = self.owner else {
-                fatalError("Attempted to get immutable copy in \(String(describing: Self.self)) but owner referenced was released before immutable copy could be created.")
-            }
+            let owner = self.owner
             return AnySerializedVisualMediaModel(
                 base: owner,
                 name: self.name,
@@ -127,7 +127,7 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
         private var description: String
         private var position: Int
         private var searchLabel: String?
-        weak private var owner: AnySerializedVisualMediaModel?
+        private let owner: AnySerializedVisualMediaModel
 
         private init(
             name: String,
@@ -148,6 +148,7 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
                 name: fromParent.getName(),
                 description: fromParent.getDescription(),
                 position: fromParent.getPosition(),
+                searchLabel: fromParent.getSearchLabel(),
                 owner: fromParent
             )
         }
@@ -158,8 +159,7 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
         }
         
         public func getPreviousName() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.getName()
+            return self.owner.getName()
         }
 
         
@@ -195,28 +195,23 @@ public final class AnySerializedVisualMediaModel: SerializedVisualMediaModel {
         }
         
         public func getGallery() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.getGallery()
+            return self.owner.getGallery()
         }
         
         public func getTool() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.getTool()
+            return self.owner.getTool()
         }
         
         public func getTab() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.getTab()
+            return self.owner.getTab()
         }
         
         public func getMap() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.getMap()
+            return self.owner.getMap()
         }
         
         public func getGame() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.getGame()
+            return self.owner.getGame()
         }
     }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 
@@ -39,48 +38,52 @@ public final class HasSubgallery: DBTableCreator {
         self.foreignKeys = HasSubgallery.ForeignKeys()
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
+    func makeTable(for dbConnection: Connection) throws {
         let galleryModel = DomainModel.gallery
         
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.masterColumn.template) TEXT NOT NULL,
-                    \(self.slaveColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.gameColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.mapColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.tabColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.toolColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (
-                        \(self.slaveColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ),
-                    FOREIGN KEY (
-                        \(self.slaveColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ) REFERENCES \(galleryModel.tableName)(
-                        \(galleryModel.nameColumn.template),
-                        \(galleryModel.foreignKeys.toolColumn.template),
-                        \(galleryModel.foreignKeys.tabColumn.template),
-                        \(galleryModel.foreignKeys.mapColumn.template),
-                        \(galleryModel.foreignKeys.gameColumn.template)
-                    ) ON DELETE CASCADE ON UPDATE CASCADE
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.masterColumn)
+                t.column(self.slaveColumn)
+                t.column(self.foreignKeys.gameColumn)
+                t.column(self.foreignKeys.mapColumn)
+                t.column(self.foreignKeys.tabColumn)
+                t.column(self.foreignKeys.toolColumn)
+                t.primaryKey([
+                    self.slaveColumn,
+                    self.foreignKeys.toolColumn,
+                    self.foreignKeys.tabColumn,
+                    self.foreignKeys.mapColumn,
+                    self.foreignKeys.gameColumn
+                ])
+                t.foreignKey(
+                    [
+                        self.slaveColumn,
+                        self.foreignKeys.toolColumn,
+                        self.foreignKeys.tabColumn,
+                        self.foreignKeys.mapColumn,
+                        self.foreignKeys.gameColumn
+                    ],
+                    references: galleryModel.table,
+                    [
+                        galleryModel.nameColumn,
+                        galleryModel.foreignKeys.toolColumn,
+                        galleryModel.foreignKeys.tabColumn,
+                        galleryModel.foreignKeys.mapColumn,
+                        galleryModel.foreignKeys.gameColumn
+                    ],
+                    update: .cascade,
+                    delete: .cascade
                 )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+            }
+        )
         try self.makeTriggers(for: dbConnection)
     }
     
-    private func makeTriggers(for dbConnection: OpaquePointer) throws {
+    private func makeTriggers(for dbConnection: Connection) throws {
         try makeMasterReferentialIntegrityConstraintTrigger(for: dbConnection)
         try makeCascadeMasterDeleteFromGalleryTrigger(for: dbConnection)
+        try makeCascadeMasterRenameFromGalleryTrigger(for: dbConnection)
         try makeForbidMasterContainingImagesTrigger(for: dbConnection)
     }
     

@@ -1,4 +1,5 @@
 import Foundation
+@preconcurrency import SQLite
 
 extension HasSubgallery {
     
@@ -38,45 +39,62 @@ extension HasSubgallery {
     ///
     /// Assume you ask to `DELETE` row `(1,3,5-tera-nitra-phenol)` from `GALLERY`. This would result in the automatic deletion of the row `('master', '1,3,5-tera-nitra-phenol')` from `HAS_SUBGALLERY`
     /// but the remaining rows that have `1,3,5-tera-nitra-phenol` as a `master` would persist, as well as their matching records in `GALLERY`
-    func makeCascadeMasterDeleteFromGalleryTrigger(for dbConnection: OpaquePointer) throws {
+    ///
+    /// The trigger runs after the delete, so it reads the key of the deleted gallery from `OLD` only: `HAS_SUBGALLERY` has no foreign
+    /// key on `master`, so the rows that name the deleted gallery as their master are still there. Deleting each slave fires the trigger
+    /// again (`recursive_triggers` is on), which removes the whole subtree.
+    ///
+    /// - Note: Databases created before schema version 1 have a version of this trigger that looks the deleted gallery up in `GALLERY`
+    /// by name after it is gone, so it cascades to the slaves of the galleries with the same name in other tools or tabs and never to the
+    /// deleted gallery's own slaves. `SchemaMigrator` replaces it.
+    func makeCascadeMasterDeleteFromGalleryTrigger(for dbConnection: Connection) throws {
         let subgallery = DomainModel.subgallery
         let gallery = DomainModel.gallery
-        
-        let createTriggerQuery = """
-            CREATE TRIGGER IF NOT EXISTS cascade_master_delete_from_gallery
-            AFTER DELETE ON \(gallery.tableName)
-            BEGIN
-        
-                -- Remove all the \(subgallery.slaveColumn.template) of the deleted gallery from \(gallery.tableName)
 
-                DELETE FROM \(gallery.tableName)
-                WHERE (\(gallery.nameColumn.template), \(gallery.foreignKeys.toolColumn.template), \(gallery.foreignKeys.tabColumn.template), \(gallery.foreignKeys.mapColumn.template), \(gallery.foreignKeys.gameColumn.template)) IN (
-                    SELECT
-                        S.\(subgallery.slaveColumn.template) AS \(gallery.nameColumn.template),
-                        G.\(gallery.foreignKeys.toolColumn.template),
-                        G.\(gallery.foreignKeys.tabColumn.template),
-                        G.\(gallery.foreignKeys.mapColumn.template),
-                        G.\(gallery.foreignKeys.gameColumn.template)
-                    FROM \(gallery.tableName) AS G JOIN \(subgallery.tableName) AS S ON
-                        G.\(gallery.foreignKeys.toolColumn.template) = S.\(subgallery.foreignKeys.toolColumn.template) AND
-                        G.\(gallery.foreignKeys.tabColumn.template) = S.\(subgallery.foreignKeys.tabColumn.template) AND
-                        G.\(gallery.foreignKeys.mapColumn.template) = S.\(subgallery.foreignKeys.mapColumn.template) AND
-                        G.\(gallery.foreignKeys.gameColumn.template) = S.\(subgallery.foreignKeys.gameColumn.template) AND
-                        S.\(subgallery.masterColumn.template) = OLD.\(gallery.nameColumn.template) AND
-                        G.\(gallery.nameColumn.template) = OLD.\(gallery.nameColumn.template)
-                );
-        
-                -- Remove the relationship between the deleted gallery and its \(subgallery.masterColumn.template), if exists
-        
-                DELETE FROM \(subgallery.tableName)
-                WHERE \(subgallery.slaveColumn.template) = OLD.\(gallery.nameColumn.template) AND
-                        \(subgallery.foreignKeys.toolColumn.template) = OLD.\(gallery.foreignKeys.toolColumn.template) AND
-                        \(subgallery.foreignKeys.tabColumn.template) = OLD.\(gallery.foreignKeys.tabColumn.template) AND
-                        \(subgallery.foreignKeys.mapColumn.template) = OLD.\(gallery.foreignKeys.mapColumn.template) AND
-                        \(subgallery.foreignKeys.gameColumn.template) = OLD.\(subgallery.foreignKeys.gameColumn.template);
-            END;
-        """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: createTriggerQuery)
+        let galleries = gallery.table
+        let subgalleries = subgallery.table
+
+        let masterIsDeleted = subgallery.masterColumn == OLD[gallery.nameColumn]
+        let toolIsDeleted = subgallery.foreignKeys.toolColumn == OLD[gallery.foreignKeys.toolColumn]
+        let tabIsDeleted = subgallery.foreignKeys.tabColumn == OLD[gallery.foreignKeys.tabColumn]
+        let mapIsDeleted = subgallery.foreignKeys.mapColumn == OLD[gallery.foreignKeys.mapColumn]
+        let gameIsDeleted = subgallery.foreignKeys.gameColumn == OLD[gallery.foreignKeys.gameColumn]
+
+        // The slaves of the deleted gallery, as (name, tool, tab, map, game) keys of GALLERY.
+        let slavesOfDeletedGallery = subgalleries
+            .select(
+                subgallery.slaveColumn,
+                subgallery.foreignKeys.toolColumn,
+                subgallery.foreignKeys.tabColumn,
+                subgallery.foreignKeys.mapColumn,
+                subgallery.foreignKeys.gameColumn
+            )
+            .filter(masterIsDeleted && toolIsDeleted && tabIsDeleted && mapIsDeleted && gameIsDeleted)
+
+        let galleryKey = RowValue(
+            gallery.nameColumn,
+            gallery.foreignKeys.toolColumn,
+            gallery.foreignKeys.tabColumn,
+            gallery.foreignKeys.mapColumn,
+            gallery.foreignKeys.gameColumn
+        )
+
+        let slaveIsDeleted = subgallery.slaveColumn == OLD[gallery.nameColumn]
+        let isRelationshipWithItsMaster = slaveIsDeleted && toolIsDeleted && tabIsDeleted && mapIsDeleted && gameIsDeleted
+
+        let createTriggerQuery = galleries.createTrigger(
+            "cascade_master_delete_from_gallery",
+            ifNotExists: true,
+            .after,
+            .delete
+        ) {
+            // Remove all the slaves of the deleted gallery from GALLERY
+            galleries.filter(galleryKey.in(slavesOfDeletedGallery)).delete()
+
+            // Remove the relationship between the deleted gallery and its master, if exists
+            subgalleries.filter(isRelationshipWithItsMaster).delete()
+        }
+
+        try dbConnection.run(createTriggerQuery)
     }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
     
 /// - `GAME(name, position, studio)`
@@ -35,21 +34,24 @@ public final class Game: DBTableCreator {
         self.foreignKeys = Game.ForeignKeys()
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
+    func makeTable(for dbConnection: Connection) throws {
         let studioModel = DBMS.studio
 
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.nameColumn.template) TEXT NOT NULL,
-                    \(self.positionColumn.template) INT NOT NULL CHECK(\(self.positionColumn.template) >= 0),
-                    \(self.foreignKeys.studioColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (\(self.nameColumn.template)),
-                    FOREIGN KEY (\(self.foreignKeys.studioColumn.template)) REFERENCES \(studioModel.tableName)(\(studioModel.nameColumn.template)) ON DELETE CASCADE ON UPDATE CASCADE
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.nameColumn)
+                t.column(self.positionColumn, check: self.positionColumn >= 0)
+                t.column(self.foreignKeys.studioColumn)
+                t.primaryKey(self.nameColumn)
+                t.foreignKey(
+                    self.foreignKeys.studioColumn,
+                    references: studioModel.table,
+                    studioModel.nameColumn,
+                    update: .cascade,
+                    delete: .cascade
                 )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+            }
+        )
     }
     
     final class ForeignKeys: Sendable {

@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 
@@ -68,7 +67,7 @@ public final class SerializedGameModel: ReadGameOptional, ObservableObject {
     }
     
     public final class WritableDraft {
-        weak private var owner: SerializedGameModel?
+        private let owner: SerializedGameModel
         private var position: Int
         
         private var didPositionUpdate: Bool = false
@@ -96,30 +95,21 @@ public final class SerializedGameModel: ReadGameOptional, ObservableObject {
         }
         
         public final func getPreviousPosition() -> Int {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `position`.")
-            }
-            return owner.position
+            return self.owner.position
         }
         
         public final func getName() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `name`.")
-            }
-            return owner.name
+            return self.owner.name
         }
 
         
         public final func getStudio() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `studio`.")
-            }
-            return owner.studio
+            return self.owner.studio
         }
 
         
         internal final func getImmutableCopy() -> SerializedGameModel {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to mutable parent of type \(String(describing: SerializedGameModel.self))") }
+            let owner = self.owner
             
             return SerializedGameModel(
                 name: owner.getName(),

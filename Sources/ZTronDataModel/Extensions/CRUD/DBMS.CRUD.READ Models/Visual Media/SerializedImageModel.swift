@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 
@@ -132,7 +131,7 @@ public final class SerializedImageModel: SerializedVisualMediaModel {
         private var description: String
         private var position: Int
         private var searchLabel: String?
-        weak private var owner: SerializedImageModel?
+        private let owner: SerializedImageModel
         
         private(set) fileprivate var didNameChange: Bool = false
         private(set) fileprivate var didDescriptionChange: Bool = false
@@ -164,8 +163,11 @@ public final class SerializedImageModel: SerializedVisualMediaModel {
         }
         
         @discardableResult public final func withName(_ name: String) -> WritableDraft {
-            self.name = name.lowercased()
-            self.didNameChange = true
+            // Same as the video draft: the stored name is compared as given, so re-setting a mixed-case name is not a change.
+            if self.name != name {
+                self.name = name.lowercased()
+                self.didNameChange = true
+            }
             return self
         }
         
@@ -178,8 +180,7 @@ public final class SerializedImageModel: SerializedVisualMediaModel {
         }
         
         public final func getPreviousName() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before fetching `name`.") }
-            return owner.name
+            return self.owner.name
         }
         
         @discardableResult public final func withDescription(_ description: String) -> WritableDraft {
@@ -199,8 +200,7 @@ public final class SerializedImageModel: SerializedVisualMediaModel {
         }
         
         public final func getPreviousDescription() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before fetching `description`.") }
-            return owner.description
+            return self.owner.description
         }
         
         @discardableResult public final func withPosition(_ position: Int) -> WritableDraft {
@@ -220,8 +220,7 @@ public final class SerializedImageModel: SerializedVisualMediaModel {
         }
         
         public final func getPreviousPosition() -> Int {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before fetching `position`.") }
-            return owner.position
+            return self.owner.position
         }
 
         
@@ -243,50 +242,32 @@ public final class SerializedImageModel: SerializedVisualMediaModel {
         }
         
         public final func getPreviousSearchLabel() -> String? {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before fetching `searchLabel`.") }
-            return owner.searchLabel
+            return self.owner.searchLabel
         }
         
         public final func getTool() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tool`.")
-            }
-            return owner.tool
+            return self.owner.tool
         }
         
         public final func getTab() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tab`.")
-            }
-            return owner.tab
+            return self.owner.tab
         }
         
         public final func getMap() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `map`.")
-            }
-            return owner.map
+            return self.owner.map
         }
         
         public final func getGame() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `game`.")
-            }
-            return owner.game
+            return self.owner.game
         }
         
         public final func getGallery() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `gallery`.")
-            }
-            return owner.gallery
+            return self.owner.gallery
         }
         
         /// - Note: Unsafe. One could make an immutable copy from this and pass it around as if it was fetched from db.
         public final func getImmutableCopy() -> SerializedImageModel {
-            guard let owner = self.owner else {
-                fatalError("Unexpectedly released reference to parent before returning immutable copy")
-            }
+            let owner = self.owner
             
             return SerializedImageModel(
                 name: self.name,

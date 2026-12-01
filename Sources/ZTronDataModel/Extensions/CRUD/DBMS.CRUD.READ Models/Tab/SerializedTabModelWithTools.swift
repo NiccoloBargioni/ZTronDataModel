@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 /// - `TAB(name, position, iconName, map, game)`
@@ -95,7 +94,7 @@ public final class SerializedTabModelWithTools: Hashable, Sendable, ObservableOb
     }
     
     public final class WritableDraft {
-        weak private var owner: SerializedTabModelWithTools?
+        private let owner: SerializedTabModelWithTools
         private var position: Int
         
         private var didPositionUpdate: Bool = false
@@ -118,10 +117,7 @@ public final class SerializedTabModelWithTools: Hashable, Sendable, ObservableOb
         }
         
         public final func getPreviousPosition() -> Int {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `position`.")
-            }
-            return owner.position
+            return self.owner.position
         }
         
         public final func getPosition() -> Int {
@@ -129,7 +125,7 @@ public final class SerializedTabModelWithTools: Hashable, Sendable, ObservableOb
         }
         
         public final func getImmutableCopy() -> SerializedTabModelWithTools {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to mutable parent of type \(String(describing: SerializedTabModelWithTools.self))") }
+            let owner = self.owner
             // Use the draft's position so that changes made through the draft are not discarded.
             return SerializedTabModelWithTools(
                 name: owner.name,

@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 
@@ -34,6 +33,7 @@ import SQLite3
 ///         It collaborates with `forbid_master_containing_images` on ``HAS_SUBGALLERY`` to guarantee that images only appear at leaf gallery nodes.
 ///     - `cascade_master_delete_from_image`:  When deleting an image from `IMAGE`, it triggers the disposal of the whole subhierarchy rooted in the deleted image, and the
 ///     relationship between it and its master from `IMAGE_VARIANT`, if the deleted image was a slave.
+///     - `cascade_master_rename_from_image`: When the name of a visual media changes, the `IMAGE_VARIANT` rows that name it as their master follow it.
 ///
 ///         Requires that the connection is opened with `PRAGMA recursive_triggers = 1`
 ///
@@ -70,50 +70,54 @@ public final class VisualMedia: DBTableCreator {
         self.foreignKeys = VisualMedia.ForeignKeys()
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
+    func makeTable(for dbConnection: Connection) throws {
         let galleryModel = DomainModel.gallery
         
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.typeColumn.template) TEXT NOT NULL,
-                    \(self.extensionColumn.template) TEXT,
-                    \(self.nameColumn.template) TEXT NOT NULL,
-                    \(self.descriptionColumn.template) TEXT NOT NULL,
-                    \(self.positionColumn.template) INT NOT NULL CHECK(\(self.positionColumn.template) >= 0),
-                    \(self.searchLabelColumn.template) TEXT,
-                    \(self.foreignKeys.galleryColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.tabColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.toolColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.mapColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.gameColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (
-                        \(self.nameColumn.template),
-                        \(self.foreignKeys.galleryColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ),
-                    FOREIGN KEY (
-                        \(self.foreignKeys.galleryColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ) REFERENCES \(galleryModel.tableName)(
-                        \(galleryModel.nameColumn.template),
-                        \(galleryModel.foreignKeys.toolColumn.template),
-                        \(galleryModel.foreignKeys.tabColumn.template),
-                        \(galleryModel.foreignKeys.mapColumn.template),
-                        \(galleryModel.foreignKeys.gameColumn.template)
-                    ) ON DELETE CASCADE ON UPDATE CASCADE
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.typeColumn)
+                t.column(self.extensionColumn)
+                t.column(self.nameColumn)
+                t.column(self.descriptionColumn)
+                t.column(self.positionColumn, check: self.positionColumn >= 0)
+                t.column(self.searchLabelColumn)
+                t.column(self.foreignKeys.galleryColumn)
+                t.column(self.foreignKeys.tabColumn)
+                t.column(self.foreignKeys.toolColumn)
+                t.column(self.foreignKeys.mapColumn)
+                t.column(self.foreignKeys.gameColumn)
+                t.primaryKey([
+                    self.nameColumn,
+                    self.foreignKeys.galleryColumn,
+                    self.foreignKeys.toolColumn,
+                    self.foreignKeys.tabColumn,
+                    self.foreignKeys.mapColumn,
+                    self.foreignKeys.gameColumn
+                ])
+                t.foreignKey(
+                    [
+                        self.foreignKeys.galleryColumn,
+                        self.foreignKeys.toolColumn,
+                        self.foreignKeys.tabColumn,
+                        self.foreignKeys.mapColumn,
+                        self.foreignKeys.gameColumn
+                    ],
+                    references: galleryModel.table,
+                    [
+                        galleryModel.nameColumn,
+                        galleryModel.foreignKeys.toolColumn,
+                        galleryModel.foreignKeys.tabColumn,
+                        galleryModel.foreignKeys.mapColumn,
+                        galleryModel.foreignKeys.gameColumn
+                    ],
+                    update: .cascade,
+                    delete: .cascade
                 )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+            }
+        )
         try self.makeForbidAttachingImageToMasterTrigger(for: dbConnection)
         try self.makeCascadeMasterDeleteFromImageTrigger(for: dbConnection)
+        try self.makeCascadeMasterRenameFromImageTrigger(for: dbConnection)
         try self.forbidEmptyExtensionForVideo(for: dbConnection)
     }
     

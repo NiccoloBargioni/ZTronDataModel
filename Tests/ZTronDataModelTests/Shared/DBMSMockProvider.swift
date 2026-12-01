@@ -1,23 +1,23 @@
 import Foundation
 import SQLite
-import SQLite3
 @testable import ZTronDataModel
 
 internal final class DBMSMockProvider: DBMSService {
     internal static let DB_NAME: String = "ztron_dump.sqlite3"
-    
+
     private init() {  }
-    
+
     internal static func openDB(caller: String) throws -> SQLite.Connection {
         guard let db = Self.getDBPath() else { fatalError("Unable to find the database \(Self.DB_NAME) at \(String(describing: Self.getDBPath()))") }
-        return try DBMSMockProvider.openDB(path: db, caller: #function)
+        return try DBMSMockProvider.openDB(path: db, caller: caller)
     }
-    
-    
-    internal static func openSQLite3DB(caller: String) throws -> OpaquePointer? {
-        guard let db = Self.getDBPath() else { fatalError("Unable to find the database \(Self.DB_NAME) at \(String(describing: Self.getDBPath()))") }
-        return try DBMSMockProvider.openSQLite3DB(path: db, caller: #function)
+
+
+    @discardableResult internal static func closeDB() throws -> Bool {
+        guard let db = Self.getDBPath() else { fatalError("Unable to find the database \(Self.DB_NAME)") }
+        return try DBMSMockProvider.closeDB(path: db)
     }
+
 
     internal static func getDBPath() -> String? {
         let bundle = Bundle.module

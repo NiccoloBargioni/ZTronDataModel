@@ -1,6 +1,5 @@
 import Foundation
 import SQLite
-import SQLite3
 
 /// - `OUTLINE(colorHex, isActive, opacity, boundingBoxOriginX, boundingBoxOriginY,boundingBoxWidth, boundingBoxHeight, image, gallery, tool, tab, map, game)`
 public final class SerializedOutlineModel: ReadImageOptional {
@@ -144,7 +143,7 @@ public final class SerializedOutlineModel: ReadImageOptional {
         private var _isActive: Bool
         private var opacity: Double
         private var boundingBox: CGRect
-        weak private var owner: SerializedOutlineModel?
+        private let owner: SerializedOutlineModel
         
         private var didResourceNameUpdate: Bool = false
         private var didColorHexUpdate: Bool = false
@@ -198,10 +197,7 @@ public final class SerializedOutlineModel: ReadImageOptional {
         }
 
         public final func getPreviousColorHex() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `colorHex`.")
-            }
-            return owner.colorHex
+            return self.owner.colorHex
         }
 
         @discardableResult public final func withIsActive(_ isActive: Bool) -> Self {
@@ -221,10 +217,7 @@ public final class SerializedOutlineModel: ReadImageOptional {
         }
 
         public final func getPreviousIsActive() -> Bool {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `isActive`.")
-            }
-            return owner._isActive
+            return self.owner._isActive
         }
         
         @discardableResult public final func withOpacity(_ opacity: Double) -> Self {
@@ -245,10 +238,7 @@ public final class SerializedOutlineModel: ReadImageOptional {
         }
 
         public final func getPreviousOpacity() -> Double {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `opacity`.")
-            }
-            return owner.opacity
+            return self.owner.opacity
         }
         
         @discardableResult public final func withBoundingBox(_ boundingBox: CGRect) -> Self {
@@ -270,10 +260,7 @@ public final class SerializedOutlineModel: ReadImageOptional {
         
         
         public final func getPreviousBoundingBox() -> CGRect {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `bounding box`.")
-            }
-            return owner.boundingBox
+            return self.owner.boundingBox
         }
 
         
@@ -282,51 +269,31 @@ public final class SerializedOutlineModel: ReadImageOptional {
         }
 
         public final func getImage() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `image`.")
-            }
-            return owner.image
+            return self.owner.image
         }
         
         public final func getGallery() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `gallery`.")
-            }
-            return owner.gallery
+            return self.owner.gallery
         }
         
         public final func getTool() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tool`.")
-            }
-            return owner.tool
+            return self.owner.tool
         }
         
         public final func getTab() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tab`.")
-            }
-            return owner.tab
+            return self.owner.tab
         }
         
         public final func getMap() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `map`.")
-            }
-            return owner.map
+            return self.owner.map
         }
         
         public final func getGame() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `game`.")
-            }
-            return owner.game
+            return self.owner.game
         }
         
         internal final func getImmutableCopy() -> SerializedOutlineModel {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before committing draft.")
-            }
+            let owner = self.owner
             
             return .init(
                 resourceName: self.resourceName,

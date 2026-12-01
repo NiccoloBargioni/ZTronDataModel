@@ -1,18 +1,27 @@
 import Foundation
+@preconcurrency import SQLite
 
 extension VisualMedia {
-    func forbidEmptyExtensionForVideo(for dbConnection: OpaquePointer) throws {        
-        let createTriggerQuery = """
-            CREATE TRIGGER IF NOT EXISTS forbid_empty_extension_for_video
-            BEFORE INSERT ON \(DomainModel.visualMedia.tableName)
-            FOR EACH ROW
-                WHEN NEW.\(DomainModel.visualMedia.typeColumn.template) = 'video' AND NEW.\(DomainModel.visualMedia.extensionColumn.template) IS NULL
-                OR NEW.\(DomainModel.visualMedia.typeColumn.template) = 'image' AND NEW.\(DomainModel.visualMedia.extensionColumn.template) IS NOT NULL
-            BEGIN
-                SELECT RAISE(ABORT, 'videos must have nonempty extension, image must not provide an extension.');
-            END;
-        """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: createTriggerQuery)
+    /// `forbid_empty_extension_for_video`: before an insert on `VISUAL_MEDIA`, a video must have an extension and an image
+    /// must not have one.
+    func forbidEmptyExtensionForVideo(for dbConnection: Connection) throws {
+        let visualMedia = DomainModel.visualMedia
+        let type = NEW[visualMedia.typeColumn]
+        let fileExtension = NEW[visualMedia.extensionColumn]
+
+        let isVideoWithoutExtension = type == "video" && fileExtension == nil
+        let isImageWithExtension = type == "image" && fileExtension != nil
+
+        let createTriggerQuery = visualMedia.table.createTrigger(
+            "forbid_empty_extension_for_video",
+            ifNotExists: true,
+            .before,
+            .insert,
+            when: isVideoWithoutExtension || isImageWithExtension
+        ) {
+            raise(.abort, "videos must have nonempty extension, image must not provide an extension.")
+        }
+
+        try dbConnection.run(createTriggerQuery)
     }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 extension String: ReadImageOptional { }
@@ -17,7 +16,7 @@ extension CRUD {
             gameTable.nameColumn == game.lowercased()
         )
         
-        let positions = try dbConnection.prepare(findMapQuery).map { result in
+        let positions = try dbConnection.readAll(findMapQuery).map { result in
             return result[gameTable.positionColumn]
         }
         
@@ -33,7 +32,7 @@ extension CRUD {
     ) throws -> [ReadGamesOption: [(any ReadGameOptional)?]] {
         let gameModel = DBMS.game
         
-        let theGames = try dbConnection.prepare(gameModel.table.order(gameModel.positionColumn)).map { resultRow in
+        let theGames = try dbConnection.readAll(gameModel.table.order(gameModel.positionColumn)).map { resultRow in
             return SerializedGameModel(resultRow)
         }
         
@@ -65,7 +64,7 @@ extension CRUD {
             mapTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        let positions = try dbConnection.prepare(findMapQuery).map { result in
+        let positions = try dbConnection.readAll(findMapQuery).map { result in
             return result[mapTable.positionColumn]
         }
         
@@ -81,14 +80,20 @@ extension CRUD {
         game: String
     ) throws -> SerializedMapModel? {
         let submaps = DBMS.hasSubmap
-        
-        let findMapQuery = submaps.table.filter(
-            submaps.slaveColumn == map.lowercased() &&
-            submaps.foreignKeys.gameColumn == game.lowercased()
+        let maps = DBMS.map
+
+        // HAS_SUBMAP only names the master; its MAP row holds the rest.
+        let findMapQuery = maps.table.select(maps.table[*]).join(
+            submaps.table,
+            on: submaps.table[submaps.masterColumn] == maps.table[maps.nameColumn] &&
+                submaps.table[submaps.foreignKeys.gameColumn] == maps.table[maps.foreignKeys.gameColumn]
+        ).filter(
+            submaps.table[submaps.slaveColumn] == map.lowercased() &&
+            submaps.table[submaps.foreignKeys.gameColumn] == game.lowercased()
         )
-        
-        let masters = try dbConnection.prepare(findMapQuery).map { result in
-            return SerializedMapModel(result)
+
+        let masters = try dbConnection.readAll(findMapQuery).map { result in
+            return SerializedMapModel(result, namespaceColumns: true)
         }
         
         assert(masters.count <= 1)
@@ -114,7 +119,7 @@ extension CRUD {
                 .filter(submapModel.foreignKeys.gameColumn == game)
             
             
-            slaves = try dbConnection.prepare(findSlavesQuery).map { result in
+            slaves = try dbConnection.readAll(findSlavesQuery).map { result in
                 return result[submapModel.slaveColumn]
             }
         }
@@ -128,7 +133,7 @@ extension CRUD {
         }
         
         
-        let theMaps = try dbConnection.prepare(findMapsQuery).map { resultRow in
+        let theMaps = try dbConnection.readAll(findMapsQuery).map { resultRow in
             return SerializedMapModel(resultRow)
         }
 
@@ -180,7 +185,7 @@ extension CRUD {
             .filter(submapModel.foreignKeys.gameColumn == game && submapModel.masterColumn == master)
         
         
-        slaves = try dbConnection.prepare(findSlavesQuery).map { result in
+        slaves = try dbConnection.readAll(findSlavesQuery).map { result in
             return result[submapModel.slaveColumn]
         }
         
@@ -194,7 +199,7 @@ extension CRUD {
                 )
 
         
-        let theMaps = try dbConnection.prepare(findMapsQuery).map { resultRow in
+        let theMaps = try dbConnection.readAll(findMapsQuery).map { resultRow in
             return SerializedMapModel(resultRow)
         }
 
@@ -236,68 +241,72 @@ extension CRUD {
     ) throws -> [SerializedMapModel] {
         let mapTable = DBMS.map
         let slavesTable = DBMS.hasSubmap
-        
-        let findAllSubgalleriesQuery: String = """
-        WITH RECURSIVE SubtreeOfMap AS (
-            SELECT
-                \(mapTable.tableName).\(mapTable.nameColumn.template),
-                \(mapTable.tableName).\(mapTable.positionColumn.template),
-                \(mapTable.tableName).\(mapTable.foreignKeys.gameColumn.template)
-            FROM \(mapTable.tableName)
-            WHERE
-                \(mapTable.tableName).\(mapTable.nameColumn.template) = "\(master.lowercased())"
-                AND \(mapTable.tableName).\(mapTable.foreignKeys.gameColumn.template) = "\(game.lowercased())"
 
-            UNION ALL
+        let maps = mapTable.table
+        let slaves = slavesTable.table
+        let submap = maps.alias("SUBMAP")
+        let subtreeOfMap = SQLite.Table("SubtreeOfMap")
 
-            SELECT
-                SUBMAP.\(mapTable.nameColumn.template),
-                SUBMAP.\(mapTable.positionColumn.template),
-                SUBMAP.\(mapTable.foreignKeys.gameColumn.template)
-            FROM
-                \(mapTable.tableName) SUBMAP
-            INNER JOIN \(slavesTable.tableName) ON
-                \(slavesTable.tableName).\(slavesTable.slaveColumn.template) = SUBMAP.\(mapTable.nameColumn.template)
-                AND \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template) = SUBMAP.\(mapTable.foreignKeys.gameColumn.template)
-            INNER JOIN SubtreeOfMap ON 
-                        SubtreeOfMap.\(mapTable.nameColumn.template
-        ) = \(slavesTable.tableName).\(slavesTable.masterColumn.template)
-                AND SubtreeOfMap.\(mapTable.foreignKeys.gameColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template)
-        )
-        SELECT * FROM SubtreeOfMap;
-        """
-        
-        var statement: OpaquePointer?
-        
-        defer {
-            sqlite3_finalize(statement)
+        let name = mapTable.nameColumn
+        let position = mapTable.positionColumn
+        let mapGame = mapTable.foreignKeys.gameColumn
+
+        let rootMap = maps
+            .select(maps[name], maps[position], maps[mapGame])
+            .filter(maps[name] == master.lowercased() && maps[mapGame] == game.lowercased())
+
+        let submapsOfSubtree = submap
+            .select(submap[name], submap[position], submap[mapGame])
+            .join(
+                slaves,
+                on: Self.sameKeys(
+                    slaves, [slavesTable.slaveColumn, slavesTable.foreignKeys.gameColumn],
+                    submap, [name, mapGame]
+                )
+            )
+            .join(
+                subtreeOfMap,
+                on: Self.sameKeys(
+                    subtreeOfMap, [name, mapGame],
+                    slaves, [slavesTable.masterColumn, slavesTable.foreignKeys.gameColumn]
+                )
+            )
+
+        let findAllSubmapsQuery = subtreeOfMap
+            .with(
+                subtreeOfMap,
+                columns: [name, position, mapGame],
+                recursive: true,
+                as: rootMap.union(all: true, submapsOfSubtree)
+            )
+            .select(subtreeOfMap[name], subtreeOfMap[position], subtreeOfMap[mapGame])
+
+        return try dbConnection.readRows(findAllSubmapsQuery) { row in
+            SerializedMapModel(
+                name: try row.get(subtreeOfMap[name]),
+                position: try row.get(subtreeOfMap[position]),
+                game: try row.get(subtreeOfMap[mapGame])
+            )
         }
-        
-        if sqlite3_prepare_v2(dbConnection.handle, findAllSubgalleriesQuery, -1, &statement, nil) == SQLITE_OK {
-            var submaps: [SerializedMapModel] = []
-            
-            while sqlite3_step(statement) == SQLITE_ROW {
-                /*
-                 Column 0: name String
-                 Column 1: position Int
-                 Column 2: game: String
-                 */
-                
-                let nameColumn = String(cString: sqlite3_column_text(statement, 0))
-                let positionColumn = sqlite3_column_int(statement, 1)
-                let gameColumn = String(cString: sqlite3_column_text(statement, 2))
-                
-                submaps.append(SerializedMapModel(
-                    name: nameColumn,
-                    position: Int(positionColumn),
-                    game: gameColumn
-                ))
-            }
-            
-            return submaps
-        } else {
-            let errorMessage = String(cString: sqlite3_errmsg(dbConnection.handle))
-            throw SQLQueryError.genericError(reason: errorMessage)
+    }
+
+
+    /// `lhs.lhsColumns[0] = rhs.rhsColumns[0] AND lhs.lhsColumns[1] = rhs.rhsColumns[1] AND …`, the condition the
+    /// recursive readers join and correlate their tables on, column by column of a composite key.
+    private static func sameKeys(
+        _ lhs: SQLite.Table,
+        _ lhsColumns: [SQLite.Expression<String>],
+        _ rhs: SQLite.Table,
+        _ rhsColumns: [SQLite.Expression<String>]
+    ) -> SQLite.Expression<Bool> {
+        precondition(!lhsColumns.isEmpty && lhsColumns.count == rhsColumns.count)
+
+        let conditions = zip(lhsColumns, rhsColumns).map { lhsColumn, rhsColumn in
+            lhs[lhsColumn] == rhs[rhsColumn]
+        }
+
+        return conditions.dropFirst().reduce(conditions[0]) { condition, next in
+            condition && next
         }
     }
     
@@ -326,7 +335,7 @@ extension CRUD {
             findSlavesQuery = findSlavesQuery.filter(imageVariant.foreignKeys.galleryColumn == gallery)
         }
         
-        let slaves = try dbConnection.prepare(findSlavesQuery).map { result in
+        let slaves = try dbConnection.readAll(findSlavesQuery).map { result in
             return result[imageVariant.slaveColumn]
         }
         
@@ -343,11 +352,11 @@ extension CRUD {
             firstLevelMastersQuery = firstLevelMastersQuery.filter(media.foreignKeys.galleryColumn == gallery)
         }
         
-        return try dbConnection.prepare(firstLevelMastersQuery).map { mediaRow in
+        return try dbConnection.readAll(firstLevelMastersQuery).map { mediaRow in
             if mediaRow[media.typeColumn] == "image" {
                 return SerializedImageModel(mediaRow)
             } else {
-                return SerializedVideoModel(mediaRow)
+                return try SerializedVideoModel(mediaRow)
             }
         }
     }
@@ -373,7 +382,7 @@ extension CRUD {
             imageModel.foreignKeys.gameColumn == game
         )
         
-        let theImage = try dbConnection.prepare(findImageQuery).map { resultRow in
+        let theImage = try dbConnection.readAll(findImageQuery).map { resultRow in
             return SerializedImageModel(resultRow)
         }
         
@@ -403,8 +412,8 @@ extension CRUD {
             videoModel.foreignKeys.gameColumn == game
         )
         
-        let theVideo = try dbConnection.prepare(findVideoQuery).map { resultRow in
-            return SerializedVideoModel(resultRow)
+        let theVideo = try dbConnection.readAll(findVideoQuery).map { resultRow in
+            return try SerializedVideoModel(resultRow)
         }
         
         assert(theVideo.count == 1)
@@ -432,19 +441,19 @@ extension CRUD {
             mediaModel.foreignKeys.gameColumn == game
         )
         
-        let theMedia: [any SerializedVisualMediaModel] = try dbConnection.prepare(findMediaQuery).map { resultRow in
+        let theMedia: [any SerializedVisualMediaModel] = try dbConnection.readAll(findMediaQuery).map { resultRow in
             switch resultRow[mediaModel.typeColumn] {
             case "image":
                 return SerializedImageModel(resultRow)
                 
             case "video":
-                return SerializedVideoModel(resultRow)
+                return try SerializedVideoModel(resultRow)
                 
             default:
-                fatalError("Unexpectedly found media of type \(resultRow[mediaModel.typeColumn]). Expected type in [\"image\", \"video\"]")
+                throw SQLQueryError.readError(reason: "Unexpectedly found media of type \(resultRow[mediaModel.typeColumn]). Expected type in [\"image\", \"video\"]")
             }
             
-            return SerializedVideoModel(resultRow)
+            return try SerializedVideoModel(resultRow)
         }
         assert(theMedia.count == 1)
         
@@ -471,6 +480,8 @@ extension CRUD {
         
         let parentView = SQLite.View("parentView")
         
+        // The view is temporary, so it lives as long as the connection: drop a leftover one before creating it.
+        try dbConnection.run(parentView.drop(ifExists: true))
         try dbConnection.run(
             parentView.create(
                 visualMediasTable.table
@@ -512,7 +523,7 @@ extension CRUD {
         let parentViewParent = SQLite.Expression<String?>("parent")
         
         defer {
-            let _ = parentView.drop(ifExists: true)
+            _ = try? dbConnection.run(parentView.drop(ifExists: true))
         }
 
         
@@ -651,7 +662,7 @@ extension CRUD {
         var variantsDictionary: [String: Set<SerializedImageVariantMetadataModel>] = [:]
         var masterDictionary: [String: String] = [:]
         
-        try dbConnection.prepare(sql).forEach { result in
+        try dbConnection.readAll(sql).forEach { result in
             let image = SerializedImageModel(result, namespaceColumns: true)
             
             let imageID = image.getName()
@@ -681,7 +692,7 @@ extension CRUD {
                 }
                 
                 if let boundingCircleHex = result[boundingCircle.table[boundingCircleExists]] {
-                    let theBoundingCircle = SerializedBoundingCircleModel(
+                    let theBoundingCircle = try SerializedBoundingCircleModel(
                         colorHex: boundingCircleHex,
                         isActive: result[boundingCircle.table[boundingCircle.isActiveColumn]],
                         opacity: result[boundingCircle.table[boundingCircle.opacityColumn]],
@@ -706,7 +717,7 @@ extension CRUD {
             
             
             if let labelColumn = result[label.table[labelExists]] {
-                let theLabel = SerializedLabelModel(
+                let theLabel = try SerializedLabelModel(
                     label: labelColumn,
                     isActive: result[label.table[label.isActiveColumn]],
                     icon: result[label.table[label.iconColumn]],
@@ -735,7 +746,7 @@ extension CRUD {
             
             
             if let slaveColumn = result[imageVariants.table[variantExists]] {
-                let theVariant = SerializedImageVariantMetadataModel(
+                let theVariant = try SerializedImageVariantMetadataModel(
                     master: result[imageVariants.table[imageVariants.masterColumn]],
                     slave: slaveColumn,
                     variant: result[imageVariants.table[imageVariants.variantColumn]],
@@ -762,8 +773,7 @@ extension CRUD {
         
         var result: [ReadImageOption: [(any ReadImageOptional)?]] = [:]
         
-        imageDictionary.keys.forEach { imageID in
-            guard let image = imageDictionary[image] else { fatalError() }
+        imageDictionary.forEach { imageID, image in
             result[.medias] = [image]
             
             if options.contains(.outlines) {
@@ -826,7 +836,7 @@ extension CRUD {
                     outline.foreignKeys.gameColumn == media.getGame()
                 )
                 
-                let outlinesForThisImage = try dbConnection.prepare(outlinesForThisImageQuery)
+                let outlinesForThisImage = try dbConnection.readAll(outlinesForThisImageQuery)
                 var countOutlines = 0
                 
                 for outlineRow in outlinesForThisImage {
@@ -861,12 +871,12 @@ extension CRUD {
                     boundingCircle.foreignKeys.gameColumn == media.getGame()
                 )
                 
-                let boundingCirclesForThisImage = try dbConnection.prepare(boundingCirclesForThisImageQuery)
+                let boundingCirclesForThisImage = try dbConnection.readAll(boundingCirclesForThisImageQuery)
                 var countBoundingCircles = 0
                 
                 for boundingCircle in boundingCirclesForThisImage {
                     countBoundingCircles += 1
-                    boundingCircles.append(SerializedBoundingCircleModel(boundingCircle))
+                    boundingCircles.append(try SerializedBoundingCircleModel(boundingCircle))
                 }
                 
                 if countBoundingCircles <= 0 {
@@ -896,12 +906,12 @@ extension CRUD {
                     label.foreignKeys.gameColumn == media.getGame()
                 )
                 
-                let labelsForThisImage = try dbConnection.prepare(labelsForThisImageQuery)
+                let labelsForThisImage = try dbConnection.readAll(labelsForThisImageQuery)
                 
                 var iLabels = [SerializedLabelModel].init()
                 
                 for label in labelsForThisImage {
-                    iLabels.append(SerializedLabelModel(label))
+                    iLabels.append(try SerializedLabelModel(label))
                 }
                 
                 if iLabels.count <= 0 {
@@ -934,11 +944,11 @@ extension CRUD {
                     variant.foreignKeys.gameColumn == media.element.getGame()
                 )
                 
-                let variantsForThisImage = try dbConnection.prepare(variantsForThisImageQuery)
+                let variantsForThisImage = try dbConnection.readAll(variantsForThisImageQuery)
                 var iVariants: [SerializedImageVariantMetadataModel] = []
                 
                 for variant in variantsForThisImage {
-                    iVariants.append(SerializedImageVariantMetadataModel(variant))
+                    iVariants.append(try SerializedImageVariantMetadataModel(variant))
                 }
                 
                 if iVariants.count <= 0 {
@@ -1066,16 +1076,16 @@ extension CRUD {
                 slavesTable.table[slavesTable.foreignKeys.galleryColumn] == imagesTable.table[imagesTable.foreignKeys.galleryColumn]
         )
         
-        let masters: [any SerializedVisualMediaModel] = try dbConnection.prepare(findMasterQuery).map { result in
+        let masters: [any SerializedVisualMediaModel] = try dbConnection.readAll(findMasterQuery).map { result in
             switch result[imagesTable.typeColumn] {
             case "image":
                 return SerializedImageModel(result, namespaceColumns: true)
                 
             case "video":
-                return SerializedVideoModel(result, namespaceColumns: true)
+                return try SerializedVideoModel(result, namespaceColumns: true)
                 
             default:
-                fatalError("Unable to make READ model for media of type \(result[imagesTable.typeColumn])")
+                throw SQLQueryError.readError(reason: "Unable to make READ model for media of type \(result[imagesTable.typeColumn])")
             }
         }
 
@@ -1134,16 +1144,16 @@ extension CRUD {
             .order(imagesTable.table[imagesTable.positionColumn])
         
         
-        let variants: [any SerializedVisualMediaModel] = try dbConnection.prepare(findSlavesQuery).map { result in
+        let variants: [any SerializedVisualMediaModel] = try dbConnection.readAll(findSlavesQuery).map { result in
             switch result[imagesTable.typeColumn] {
                 case "image":
                     return SerializedImageModel(result, namespaceColumns: true)
                     
                 case "video":
-                    return SerializedVideoModel(result, namespaceColumns: true)
+                    return try SerializedVideoModel(result, namespaceColumns: true)
                     
                 default:
-                    fatalError("Unable to create serialized READ model from type \(result[imagesTable.typeColumn])")
+                    throw SQLQueryError.readError(reason: "Unable to create serialized READ model from type \(result[imagesTable.typeColumn])")
                 }
         }
         
@@ -1172,7 +1182,7 @@ extension CRUD {
         )
         
         
-        let positions = try dbConnection.prepare(findImageQuery).map { result in
+        let positions = try dbConnection.readAll(findImageQuery).map { result in
             return result[visualMediaTable.positionColumn]
         }
         
@@ -1201,7 +1211,7 @@ extension CRUD {
                 subgallery.foreignKeys.toolColumn == tool
             )
         
-        let slaves = try dbConnection.prepare(findSlavesQuery).map { result in
+        let slaves = try dbConnection.readAll(findSlavesQuery).map { result in
             return result[subgallery.slaveColumn]
         }
         
@@ -1214,7 +1224,7 @@ extension CRUD {
         )
         .order(gallery.positionColumn)
         
-        return try dbConnection.prepare(firstLevelMastersQuery).map { galleryRow in
+        return try dbConnection.readAll(firstLevelMastersQuery).map { galleryRow in
             return SerializedGalleryModel(galleryRow)
         }
     }
@@ -1229,7 +1239,7 @@ extension CRUD {
         options: Set<ReadGalleryOption> = [.galleries]
     ) throws -> [ReadGalleryOption: [(any ReadGalleryOptional)?]] {
         
-        let masterSlavesGalleriesView: SQLite.View = .init("parentView")
+        let masterSlavesGalleriesView: SQLite.View = .init("masterSlavesGalleriesView")
         let gallery = DBMS.gallery
         let subgalleries = DBMS.subgallery
         let searchToken = DBMS.gallerySearchToken
@@ -1239,6 +1249,8 @@ extension CRUD {
         try? CRUD.readGalleryCompletionRanges(for: dbConnection, tool: tool, tab: tab, map: map, game: game) : nil
 
         
+        // The view is temporary, so it lives as long as the connection: drop a leftover one before creating it.
+        try dbConnection.run(masterSlavesGalleriesView.drop(ifExists: true))
         try dbConnection.run(
             masterSlavesGalleriesView.create(
                 gallery.table.join(
@@ -1266,7 +1278,7 @@ extension CRUD {
         )
         
         defer {
-            let _ = masterSlavesGalleriesView.drop(ifExists: true)
+            _ = try? dbConnection.run(masterSlavesGalleriesView.drop(ifExists: true))
         }
         
         let findGalleriesQuery = gallery.table.join(
@@ -1312,7 +1324,7 @@ extension CRUD {
             searchToken.titleColumn.template.droppingQuotes()
         )
         
-        try dbConnection.prepare(findGalleriesQuery).forEach { row in
+        try dbConnection.readAll(findGalleriesQuery).forEach { row in
             let theGallery = SerializedGalleryModel(row, namespaceColumns: true)
             result[.galleries]?.append(theGallery)
         
@@ -1377,7 +1389,7 @@ extension CRUD {
             )
         
         
-        let tokens = try dbConnection.prepare(findSearchToken).map { result in
+        let tokens = try dbConnection.readAll(findSearchToken).map { result in
             return SerializedSearchTokenModel(result)
         }
         
@@ -1529,7 +1541,7 @@ extension CRUD {
                 subgallery.masterColumn == master
             )
         
-        let slaves = try dbConnection.prepare(findSlavesQuery).map { result in
+        let slaves = try dbConnection.readAll(findSlavesQuery).map { result in
             return result[subgallery.slaveColumn]
         }
         
@@ -1542,7 +1554,7 @@ extension CRUD {
         )
         .order(gallery.positionColumn)
         
-        return try dbConnection.prepare(firstLevelMastersQuery).map { galleryRow in
+        return try dbConnection.readAll(firstLevelMastersQuery).map { galleryRow in
             return SerializedGalleryModel(galleryRow)
         }
     }
@@ -1617,7 +1629,7 @@ extension CRUD {
                     DBMS.gallery.nameColumn == gallery
                 )
             
-            let thisGallery = try dbConnection.prepare(findGallery).map { galleryRow in
+            let thisGallery = try dbConnection.readAll(findGallery).map { galleryRow in
                 return SerializedGalleryModel(galleryRow)
             }
             
@@ -1692,7 +1704,7 @@ extension CRUD {
             }
 
             
-            galleriesWithOptions[.subgalleriesCount] = maxDepths
+            galleriesWithOptions[.maxDepth] = maxDepths
         }
         
         if options.contains(.nestingLevel) {
@@ -1717,145 +1729,194 @@ extension CRUD {
     }
     
     
+    /// Maps each gallery of a tool to the range of progress, in `(0, 1]`, that the master medias of its subtree cover.
+    ///
+    /// The master medias (the medias that are no media's variant) are put in depth-first order, each gallery's children and
+    /// medias by `position`, and numbered `1...N`. Media `i` stands for progress `i / N`. Each gallery gets the minimum and the
+    /// maximum progress of the medias in its subtree, or `nil` for both when its subtree has none.
+    ///
+    /// - Parameter gallery: When `nil`, every gallery of the tool is mapped, the tool's top-level galleries are the roots
+    ///   at depth 0, and `N` counts every master media of the tool. Otherwise only the named gallery (of this tool) and
+    ///   its subtree are mapped: the gallery is the root at depth 0, and `N` counts the master medias of its subtree only,
+    ///   so its own range spans the whole scale, `1/N` to `1`, as the tool's first and last medias do in the `nil` case.
+    ///   An empty array when the tool has no such gallery.
+    ///
+    /// - Returns: The galleries in depth-first order, each with its depth relative to the roots.
     public static func readGalleryCompletionRanges(
         for dbConnection: Connection,
         tool: String,
         tab: String,
         map: String,
-        game: String
+        game: String,
+        gallery: String? = nil
     ) throws -> [SerializedGalleryCompletionModel] {
         let galleryTable = DBMS.gallery
         let subgalleriesTable = DBMS.subgallery
         let mediaTable = DBMS.visualMedia
         let variantsTable = DBMS.imageVariant
 
-        let readGalleryCompletionQuery: String = """
-        WITH RECURSIVE GalleryPath AS (
-            SELECT
-                \(galleryTable.tableName).\(galleryTable.nameColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template),
-                0 AS depth,
-                printf('%08d', \(galleryTable.tableName).\(galleryTable.positionColumn.template)) AS sortKey
-            FROM \(galleryTable.tableName)
-            WHERE
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template) = "\(tool.lowercased())"
-                AND \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template) = "\(tab.lowercased())"
-                AND \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template) = "\(map.lowercased())"
-                AND \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template) = "\(game.lowercased())"
-                AND NOT EXISTS (
-                    SELECT 1 FROM \(subgalleriesTable.tableName)
-                    WHERE \(subgalleriesTable.tableName).\(subgalleriesTable.slaveColumn.template) = \(galleryTable.tableName).\(galleryTable.nameColumn.template)
-                        AND \(subgalleriesTable.tableName).\(subgalleriesTable.foreignKeys.toolColumn.template) = \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template)
-                        AND \(subgalleriesTable.tableName).\(subgalleriesTable.foreignKeys.tabColumn.template) = \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template)
-                        AND \(subgalleriesTable.tableName).\(subgalleriesTable.foreignKeys.mapColumn.template) = \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template)
-                        AND \(subgalleriesTable.tableName).\(subgalleriesTable.foreignKeys.gameColumn.template) = \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template)
+        let galleries = galleryTable.table
+        let subgalleries = subgalleriesTable.table
+        let medias = mediaTable.table
+        let variants = variantsTable.table
+        let childGallery = galleries.alias("CHILD_GALLERY")
+
+        let galleryPath = SQLite.Table("GalleryPath")
+        let masterMedia = SQLite.Table("MasterMedia")
+        let mediaCompletion = SQLite.Table("MediaCompletion")
+
+        let name = galleryTable.nameColumn
+        let position = galleryTable.positionColumn
+        let toolColumn = galleryTable.foreignKeys.toolColumn
+        let tabColumn = galleryTable.foreignKeys.tabColumn
+        let mapColumn = galleryTable.foreignKeys.mapColumn
+        let gameColumn = galleryTable.foreignKeys.gameColumn
+        let galleryOwner = [toolColumn, tabColumn, mapColumn, gameColumn]
+        let subgalleryOwner = [
+            subgalleriesTable.foreignKeys.toolColumn,
+            subgalleriesTable.foreignKeys.tabColumn,
+            subgalleriesTable.foreignKeys.mapColumn,
+            subgalleriesTable.foreignKeys.gameColumn
+        ]
+        let mediaOwner = [
+            mediaTable.foreignKeys.toolColumn,
+            mediaTable.foreignKeys.tabColumn,
+            mediaTable.foreignKeys.mapColumn,
+            mediaTable.foreignKeys.gameColumn
+        ]
+        let variantOwner = [
+            variantsTable.foreignKeys.toolColumn,
+            variantsTable.foreignKeys.tabColumn,
+            variantsTable.foreignKeys.mapColumn,
+            variantsTable.foreignKeys.gameColumn
+        ]
+
+        // GalleryPath(name, tool, tab, map, game, depth, sortKey)
+        let depth = SQLite.Expression<Int>("depth")
+        let sortKey = SQLite.Expression<String>("sortKey")
+        // MasterMedia(gallerySortKey, mediaSortKey)
+        let gallerySortKey = SQLite.Expression<String>("gallerySortKey")
+        let mediaSortKey = SQLite.Expression<String>("mediaSortKey")
+        // MediaCompletion(gallerySortKey, rn, totalCount)
+        let rowNumberInTool = SQLite.Expression<Int>("rn")
+        let totalCount = SQLite.Expression<Int>("totalCount")
+
+        // The roots, at depth 0: the named gallery, or else the galleries of the tool that are no gallery's subgallery.
+        let isRoot: SQLite.Expression<Bool>
+        if let gallery {
+            isRoot = galleries[name] == gallery.lowercased()
+        } else {
+            isRoot = !subgalleries.filter(
+                Self.sameKeys(
+                    subgalleries, [subgalleriesTable.slaveColumn] + subgalleryOwner,
+                    galleries, [name] + galleryOwner
                 )
-
-            UNION ALL
-
-            SELECT
-                CHILD_GALLERY.\(galleryTable.nameColumn.template),
-                CHILD_GALLERY.\(galleryTable.foreignKeys.toolColumn.template),
-                CHILD_GALLERY.\(galleryTable.foreignKeys.tabColumn.template),
-                CHILD_GALLERY.\(galleryTable.foreignKeys.mapColumn.template),
-                CHILD_GALLERY.\(galleryTable.foreignKeys.gameColumn.template),
-                GalleryPath.depth + 1,
-                GalleryPath.sortKey || '.' || printf('%08d', CHILD_GALLERY.\(galleryTable.positionColumn.template))
-            FROM \(galleryTable.tableName) CHILD_GALLERY
-            INNER JOIN \(subgalleriesTable.tableName) ON
-                \(subgalleriesTable.tableName).\(subgalleriesTable.slaveColumn.template) = CHILD_GALLERY.\(galleryTable.nameColumn.template)
-                AND \(subgalleriesTable.tableName).\(subgalleriesTable.foreignKeys.toolColumn.template) = CHILD_GALLERY.\(galleryTable.foreignKeys.toolColumn.template)
-                AND \(subgalleriesTable.tableName).\(subgalleriesTable.foreignKeys.tabColumn.template) = CHILD_GALLERY.\(galleryTable.foreignKeys.tabColumn.template)
-                AND \(subgalleriesTable.tableName).\(subgalleriesTable.foreignKeys.mapColumn.template) = CHILD_GALLERY.\(galleryTable.foreignKeys.mapColumn.template)
-                AND \(subgalleriesTable.tableName).\(subgalleriesTable.foreignKeys.gameColumn.template) = CHILD_GALLERY.\(galleryTable.foreignKeys.gameColumn.template)
-            INNER JOIN GalleryPath ON
-                GalleryPath.\(galleryTable.nameColumn.template) = \(subgalleriesTable.tableName).\(subgalleriesTable.masterColumn.template)
-                AND GalleryPath.\(galleryTable.foreignKeys.toolColumn.template) = CHILD_GALLERY.\(galleryTable.foreignKeys.toolColumn.template)
-                AND GalleryPath.\(galleryTable.foreignKeys.tabColumn.template) = CHILD_GALLERY.\(galleryTable.foreignKeys.tabColumn.template)
-                AND GalleryPath.\(galleryTable.foreignKeys.mapColumn.template) = CHILD_GALLERY.\(galleryTable.foreignKeys.mapColumn.template)
-                AND GalleryPath.\(galleryTable.foreignKeys.gameColumn.template) = CHILD_GALLERY.\(galleryTable.foreignKeys.gameColumn.template)
-        ),
-        MasterMedia AS (
-            SELECT
-                GalleryPath.sortKey AS gallerySortKey,
-                GalleryPath.sortKey || '.' || printf('%08d', \(mediaTable.tableName).\(mediaTable.positionColumn.template)) AS mediaSortKey
-            FROM \(mediaTable.tableName)
-            INNER JOIN GalleryPath ON
-                GalleryPath.\(galleryTable.nameColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.galleryColumn.template)
-                AND GalleryPath.\(galleryTable.foreignKeys.toolColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.toolColumn.template)
-                AND GalleryPath.\(galleryTable.foreignKeys.tabColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.tabColumn.template)
-                AND GalleryPath.\(galleryTable.foreignKeys.mapColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.mapColumn.template)
-                AND GalleryPath.\(galleryTable.foreignKeys.gameColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.gameColumn.template)
-            WHERE
-                \(mediaTable.tableName).\(mediaTable.foreignKeys.toolColumn.template) = "\(tool.lowercased())"
-                AND \(mediaTable.tableName).\(mediaTable.foreignKeys.tabColumn.template) = "\(tab.lowercased())"
-                AND \(mediaTable.tableName).\(mediaTable.foreignKeys.mapColumn.template) = "\(map.lowercased())"
-                AND \(mediaTable.tableName).\(mediaTable.foreignKeys.gameColumn.template) = "\(game.lowercased())"
-                AND NOT EXISTS (
-                    SELECT 1 FROM \(variantsTable.tableName)
-                    WHERE \(variantsTable.tableName).\(variantsTable.slaveColumn.template) = \(mediaTable.tableName).\(mediaTable.nameColumn.template)
-                        AND \(variantsTable.tableName).\(variantsTable.foreignKeys.galleryColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.galleryColumn.template)
-                        AND \(variantsTable.tableName).\(variantsTable.foreignKeys.toolColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.toolColumn.template)
-                        AND \(variantsTable.tableName).\(variantsTable.foreignKeys.tabColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.tabColumn.template)
-                        AND \(variantsTable.tableName).\(variantsTable.foreignKeys.mapColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.mapColumn.template)
-                        AND \(variantsTable.tableName).\(variantsTable.foreignKeys.gameColumn.template) = \(mediaTable.tableName).\(mediaTable.foreignKeys.gameColumn.template)
-                )
-        ),
-        MediaCompletion AS (
-            SELECT
-                MasterMedia.gallerySortKey,
-                ROW_NUMBER() OVER (ORDER BY MasterMedia.mediaSortKey) AS rn,
-                COUNT(*) OVER () AS totalCount
-            FROM MasterMedia
-        )
-        SELECT
-            GalleryPath.\(galleryTable.nameColumn.template),
-            GalleryPath.depth,
-            MIN(CAST(MediaCompletion.rn AS REAL) / MediaCompletion.totalCount),
-            MAX(CAST(MediaCompletion.rn AS REAL) / MediaCompletion.totalCount)
-        FROM GalleryPath
-        LEFT JOIN MediaCompletion ON
-            (MediaCompletion.gallerySortKey = GalleryPath.sortKey)
-            OR (MediaCompletion.gallerySortKey LIKE (GalleryPath.sortKey || '.%'))
-        GROUP BY GalleryPath.\(galleryTable.nameColumn.template), GalleryPath.sortKey, GalleryPath.depth
-        ORDER BY GalleryPath.sortKey;
-        """
-
-        var statement: OpaquePointer?
-
-        defer {
-            sqlite3_finalize(statement)
+            ).exists.condition
         }
 
-        if sqlite3_prepare_v2(dbConnection.handle, readGalleryCompletionQuery, -1, &statement, nil) == SQLITE_OK {
-            var galleries: [SerializedGalleryCompletionModel] = []
+        let rootGalleries = galleries
+            .select(
+                galleries[name], galleries[toolColumn], galleries[tabColumn], galleries[mapColumn], galleries[gameColumn],
+                SQLite.Expression<Int>(value: 0),
+                printf("%08d", galleries[position])
+            )
+            .filter(
+                galleries[toolColumn] == tool.lowercased()
+                && galleries[tabColumn] == tab.lowercased()
+                && galleries[mapColumn] == map.lowercased()
+                && galleries[gameColumn] == game.lowercased()
+                && isRoot
+            )
 
-            while sqlite3_step(statement) == SQLITE_ROW {
+        // The subgalleries of the galleries found so far, one level deeper, with the position appended to the sort key.
+        let allChildrenOfPath = childGallery
+            .select(
+                childGallery[name], childGallery[toolColumn], childGallery[tabColumn], childGallery[mapColumn], childGallery[gameColumn],
+                galleryPath[depth] + 1,
+                galleryPath[sortKey] + "." + printf("%08d", childGallery[position])
+            )
+            .join(
+                subgalleries,
+                on: Self.sameKeys(
+                    subgalleries, [subgalleriesTable.slaveColumn] + subgalleryOwner,
+                    childGallery, [name] + galleryOwner
+                )
+            )
+            .join(
+                galleryPath,
+                on: galleryPath[name] == subgalleries[subgalleriesTable.masterColumn]
+                    && Self.sameKeys(galleryPath, galleryOwner, childGallery, galleryOwner)
+            )
 
-                let nameColumn = String(cString: sqlite3_column_text(statement, 0))
-                let depthColumn = sqlite3_column_int(statement, 1)
-                let completionMinColumn: Double? = sqlite3_column_type(statement, 2) == SQLITE_NULL
-                    ? nil
-                    : sqlite3_column_double(statement, 2)
-                let completionMaxColumn: Double? = sqlite3_column_type(statement, 3) == SQLITE_NULL
-                    ? nil
-                    : sqlite3_column_double(statement, 3)
+        // Every gallery has at most one master (HAS_SUBGALLERY's key is the slave's), so a walk from a top-level gallery
+        // never meets a gallery twice. A walk from a named gallery can, if that gallery is on a cycle of master links
+        // (a -> b -> a, which no constraint forbids); since nothing outside a cycle leads into it, stopping at the named
+        // gallery ends the walk.
+        let childrenOfPath = gallery.map { allChildrenOfPath.filter(childGallery[name] != $0.lowercased()) } ?? allChildrenOfPath
 
-                galleries.append(SerializedGalleryCompletionModel(
-                    name: nameColumn,
-                    depth: Int(depthColumn),
-                    completionMin: completionMinColumn,
-                    completionMax: completionMaxColumn
-                ))
-            }
+        // The medias of those galleries that are no media's variant.
+        let masterMedias = medias
+            .select(
+                galleryPath[sortKey],
+                galleryPath[sortKey] + "." + printf("%08d", medias[mediaTable.positionColumn])
+            )
+            .join(
+                galleryPath,
+                on: galleryPath[name] == medias[mediaTable.foreignKeys.galleryColumn]
+                    && Self.sameKeys(galleryPath, galleryOwner, medias, mediaOwner)
+            )
+            .filter(
+                medias[mediaTable.foreignKeys.toolColumn] == tool.lowercased()
+                && medias[mediaTable.foreignKeys.tabColumn] == tab.lowercased()
+                && medias[mediaTable.foreignKeys.mapColumn] == map.lowercased()
+                && medias[mediaTable.foreignKeys.gameColumn] == game.lowercased()
+                && !variants.filter(
+                    Self.sameKeys(
+                        variants, [variantsTable.slaveColumn, variantsTable.foreignKeys.galleryColumn] + variantOwner,
+                        medias, [mediaTable.nameColumn, mediaTable.foreignKeys.galleryColumn] + mediaOwner
+                    )
+                ).exists.condition
+            )
 
-            return galleries
-        } else {
-            let errorMessage = String(cString: sqlite3_errmsg(dbConnection.handle))
-            throw SQLQueryError.genericError(reason: errorMessage)
+        // Each master media numbered in sort key order among all the master medias of the tool.
+        let mediaCompletions = masterMedia
+            .select(
+                masterMedia[gallerySortKey],
+                rowNumber(masterMedia[mediaSortKey]),
+                count(*).over()
+            )
+
+        let completion: SQLite.Expression<Double> = cast(mediaCompletion[rowNumberInTool]) / cast(mediaCompletion[totalCount])
+        let completionMin = completion.min
+        let completionMax = completion.max
+
+        // Each gallery with the completion range of the master medias in its subtree.
+        let readGalleryCompletionQuery = galleryPath
+            .with(
+                galleryPath,
+                columns: [name, toolColumn, tabColumn, mapColumn, gameColumn, depth, sortKey],
+                recursive: true,
+                as: rootGalleries.union(all: true, childrenOfPath)
+            )
+            .with(masterMedia, columns: [gallerySortKey, mediaSortKey], as: masterMedias)
+            .with(mediaCompletion, columns: [gallerySortKey, rowNumberInTool, totalCount], as: mediaCompletions)
+            .select(galleryPath[name], galleryPath[depth], completionMin, completionMax)
+            .join(
+                .leftOuter,
+                mediaCompletion,
+                on: mediaCompletion[gallerySortKey] == galleryPath[sortKey]
+                    || mediaCompletion[gallerySortKey].like(galleryPath[sortKey] + ".%")
+            )
+            .group(galleryPath[name], galleryPath[sortKey], galleryPath[depth])
+            .order(galleryPath[sortKey])
+
+        return try dbConnection.readRows(readGalleryCompletionQuery) { row in
+            SerializedGalleryCompletionModel(
+                name: try row.get(galleryPath[name]),
+                depth: try row.get(galleryPath[depth]),
+                completionMin: try row.get(completionMin),
+                completionMax: try row.get(completionMax)
+            )
         }
     }
 
@@ -1876,7 +1937,7 @@ extension CRUD {
                 tabs.foreignKeys.mapColumn == map
             ).order(tabs.positionColumn)
         
-        return try dbConnection.prepare(findTabsQuery).map { result in
+        return try dbConnection.readAll(findTabsQuery).map { result in
             return SerializedTabModel(result)
         }
     }
@@ -1913,7 +1974,7 @@ extension CRUD {
             tabTable.foreignKeys.mapColumn == map.lowercased()
         )
         
-        let positions = try dbConnection.prepare(findToolQuery).map { result in
+        let positions = try dbConnection.readAll(findToolQuery).map { result in
             return result[tabTable.positionColumn]
         }
         
@@ -1934,79 +1995,81 @@ extension CRUD {
     ) throws -> Int? {
         let galleryTable = DBMS.gallery
         let slavesTable = DBMS.subgallery
-        
-        let query: String = """
-        WITH RECURSIVE GALLERY_SLAVES AS (
-            SELECT
-                \(galleryTable.tableName).\(galleryTable.nameColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template),
-                0 AS depth
-            FROM \(galleryTable.tableName)
-            WHERE \(galleryTable.tableName).\(galleryTable.nameColumn.template) = "\(gallery)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template) = "\(tool)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template) = "\(tab)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template) = "\(map)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template) = "\(game)"
 
-            UNION ALL
+        let galleries = galleryTable.table
+        let slaves = slavesTable.table
+        let galleryMasters = galleries.alias("GALLERY_MASTERS")
+        let galleryAncestors = SQLite.Table("GALLERY_SLAVES")
 
-            SELECT
-                GALLERY_MASTERS.\(galleryTable.nameColumn.template),
-                GALLERY_MASTERS.\(galleryTable.foreignKeys.toolColumn.template),
-                GALLERY_MASTERS.\(galleryTable.foreignKeys.tabColumn.template),
-                GALLERY_MASTERS.\(galleryTable.foreignKeys.mapColumn.template),
-                GALLERY_MASTERS.\(galleryTable.foreignKeys.gameColumn.template),
-                GALLERY_SLAVES.depth + 1
-            FROM GALLERY_SLAVES
-            JOIN \(slavesTable.tableName)
-              ON \(slavesTable.tableName).\(slavesTable.slaveColumn.template) = GALLERY_SLAVES.\(galleryTable.nameColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.toolColumn.template) = GALLERY_SLAVES.\(galleryTable.foreignKeys.toolColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.tabColumn.template) = GALLERY_SLAVES.\(galleryTable.foreignKeys.tabColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.mapColumn.template) = GALLERY_SLAVES.\(galleryTable.foreignKeys.mapColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template) = GALLERY_SLAVES.\(galleryTable.foreignKeys.gameColumn.template)
-            JOIN \(galleryTable.tableName) GALLERY_MASTERS
-              ON GALLERY_MASTERS.\(galleryTable.nameColumn.template) = \(slavesTable.tableName).\(slavesTable.masterColumn.template)
-             AND GALLERY_MASTERS.\(galleryTable.foreignKeys.toolColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.toolColumn.template)
-             AND GALLERY_MASTERS.\(galleryTable.foreignKeys.tabColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.tabColumn.template)
-             AND GALLERY_MASTERS.\(galleryTable.foreignKeys.mapColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.mapColumn.template)
-             AND GALLERY_MASTERS.\(galleryTable.foreignKeys.gameColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template)
-        )
-        
-        
-        SELECT MAX(depth) AS gallery_depth
-        FROM GALLERY_SLAVES;
-        """
-        
-        var statement: OpaquePointer?
-        
-        defer {
-            sqlite3_finalize(statement)
+        let name = galleryTable.nameColumn
+        let toolColumn = galleryTable.foreignKeys.toolColumn
+        let tabColumn = galleryTable.foreignKeys.tabColumn
+        let mapColumn = galleryTable.foreignKeys.mapColumn
+        let gameColumn = galleryTable.foreignKeys.gameColumn
+        let galleryKey = [name, toolColumn, tabColumn, mapColumn, gameColumn]
+        let slaveKey = [
+            slavesTable.slaveColumn,
+            slavesTable.foreignKeys.toolColumn,
+            slavesTable.foreignKeys.tabColumn,
+            slavesTable.foreignKeys.mapColumn,
+            slavesTable.foreignKeys.gameColumn
+        ]
+        let masterKey = [
+            slavesTable.masterColumn,
+            slavesTable.foreignKeys.toolColumn,
+            slavesTable.foreignKeys.tabColumn,
+            slavesTable.foreignKeys.mapColumn,
+            slavesTable.foreignKeys.gameColumn
+        ]
+        let depth = SQLite.Expression<Int>("depth")
+
+        let startingGallery = galleries
+            .select(
+                galleries[name], galleries[toolColumn], galleries[tabColumn], galleries[mapColumn], galleries[gameColumn],
+                SQLite.Expression<Int>(value: 0)
+            )
+            .filter(
+                galleries[name] == gallery
+                && galleries[toolColumn] == tool
+                && galleries[tabColumn] == tab
+                && galleries[mapColumn] == map
+                && galleries[gameColumn] == game
+            )
+
+        let mastersOfAncestors = galleryAncestors
+            .select(
+                galleryMasters[name], galleryMasters[toolColumn], galleryMasters[tabColumn],
+                galleryMasters[mapColumn], galleryMasters[gameColumn],
+                galleryAncestors[depth] + 1
+            )
+            .join(slaves, on: Self.sameKeys(slaves, slaveKey, galleryAncestors, galleryKey))
+            .join(galleryMasters, on: Self.sameKeys(galleryMasters, galleryKey, slaves, masterKey))
+
+        let maxDepth = galleryAncestors[depth].max
+
+        let query = galleryAncestors
+            .with(
+                galleryAncestors,
+                columns: [name, toolColumn, tabColumn, mapColumn, gameColumn, depth],
+                recursive: true,
+                as: startingGallery.union(all: true, mastersOfAncestors)
+            )
+            .select(maxDepth)
+
+        let depths = try dbConnection.readRows(query) { row in
+            try row.get(maxDepth)
         }
-        
-        if sqlite3_prepare_v2(dbConnection.handle, query, -1, &statement, nil) == SQLITE_OK {
-            var depths: [Int] = []
-            while sqlite3_step(statement) == SQLITE_ROW {
-                if sqlite3_column_type(statement, 0) == SQLITE_NULL {
-                    return nil
-                } else {
-                    let depth = sqlite3_column_int(statement, 0)
-                    depths.append(Int(depth))
-                }
-            }
-            
-            assert(depths.count == 1)
-            return depths.first
-        } else {
-            let errorMessage = String(cString: sqlite3_errmsg(dbConnection.handle))
-            throw SQLQueryError.genericError(reason: errorMessage)
+
+        if depths.contains(where: { $0 == nil }) {
+            return nil
         }
-        
+
+        assert(depths.count == 1)
+        return depths.first ?? nil
+
     }
-    
-    
+
+
     public static func readMaxDepthOfGalleryForTool(
         for dbConnection: Connection,
         game: String,
@@ -2016,74 +2079,80 @@ extension CRUD {
     ) throws -> Int? {
         let galleryTable = DBMS.gallery
         let slavesTable = DBMS.subgallery
-        
-        let maxDepthQuery: String = """
-        WITH RECURSIVE GalleryDepth(\(galleryTable.nameColumn.template), \(galleryTable.foreignKeys.toolColumn.template), \(galleryTable.foreignKeys.tabColumn.template), \(galleryTable.foreignKeys.mapColumn.template), \((galleryTable.foreignKeys.gameColumn.template)), depth) AS (
-            SELECT \(galleryTable.tableName).\(galleryTable.nameColumn.template), \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template), \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template), \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template), \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template),
-                   CASE
-                       WHEN (SELECT COUNT(*) 
-                             FROM \(galleryTable.tableName) g2
-                             WHERE g2.\(galleryTable.foreignKeys.toolColumn.template) = \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template)
-                               AND g2.\(galleryTable.foreignKeys.tabColumn.template) = \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template)
-                               AND g2.\(galleryTable.foreignKeys.mapColumn.template) = \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template)
-                               AND g2.\(galleryTable.foreignKeys.gameColumn.template) = \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template)
-                            ) = 1
-                       THEN 0
-                       ELSE 1
-                   END AS depth
-            FROM \(galleryTable.tableName)
-            WHERE \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template) = "\(tool)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template)  = "\(tab)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template)  = "\(map)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template)  = "\(game)"
 
-            UNION ALL
+        let galleries = galleryTable.table
+        let slaves = slavesTable.table
+        let child = galleries.alias("child")
+        let galleryDepth = SQLite.Table("GalleryDepth")
 
-            SELECT child.\(galleryTable.nameColumn.template), child.\(galleryTable.foreignKeys.toolColumn.template), child.\(galleryTable.foreignKeys.tabColumn.template), child.\(galleryTable.foreignKeys.mapColumn.template), child.\(galleryTable.foreignKeys.gameColumn.template), gd.depth + 1
-            FROM GalleryDepth gd
-            JOIN \(slavesTable.tableName)
-              ON \(slavesTable.tableName).\(slavesTable.masterColumn.template) = gd.\(galleryTable.nameColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.toolColumn.template) = gd.\(galleryTable.foreignKeys.toolColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.tabColumn.template) = gd.\(galleryTable.foreignKeys.tabColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.mapColumn.template) = gd.\(galleryTable.foreignKeys.mapColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template) = gd.\(galleryTable.foreignKeys.gameColumn.template)
-            JOIN \(galleryTable.tableName) child
-              ON child.\(galleryTable.nameColumn.template) = \(slavesTable.tableName).\(slavesTable.slaveColumn.template)
-             AND child.\(galleryTable.foreignKeys.toolColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.toolColumn.template)
-             AND child.\(galleryTable.foreignKeys.tabColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.tabColumn.template)
-             AND child.\(galleryTable.foreignKeys.mapColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.mapColumn.template)
-             AND child.\(galleryTable.foreignKeys.gameColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template)
-        )
-        SELECT MAX(depth) AS max_depth
-        FROM GalleryDepth;
-        """
-        
-        var statement: OpaquePointer?
-        
-        defer {
-            sqlite3_finalize(statement)
+        let name = galleryTable.nameColumn
+        let toolColumn = galleryTable.foreignKeys.toolColumn
+        let tabColumn = galleryTable.foreignKeys.tabColumn
+        let mapColumn = galleryTable.foreignKeys.mapColumn
+        let gameColumn = galleryTable.foreignKeys.gameColumn
+        let galleryKey = [name, toolColumn, tabColumn, mapColumn, gameColumn]
+        let slaveKey = [
+            slavesTable.slaveColumn,
+            slavesTable.foreignKeys.toolColumn,
+            slavesTable.foreignKeys.tabColumn,
+            slavesTable.foreignKeys.mapColumn,
+            slavesTable.foreignKeys.gameColumn
+        ]
+        let masterKey = [
+            slavesTable.masterColumn,
+            slavesTable.foreignKeys.toolColumn,
+            slavesTable.foreignKeys.tabColumn,
+            slavesTable.foreignKeys.mapColumn,
+            slavesTable.foreignKeys.gameColumn
+        ]
+        let depth = SQLite.Expression<Int>("depth")
+
+        // Every gallery of the tool, at depth 0 when it is the tool's only gallery and at depth 1 otherwise.
+        // `count(*) OVER ()` counts the galleries of the tool, the rows this select keeps.
+        let galleriesOfTool = galleries
+            .select(
+                galleries[name], galleries[toolColumn], galleries[tabColumn], galleries[mapColumn], galleries[gameColumn],
+                caseWhen(count(*).over() == 1, then: 0).else(1)
+            )
+            .filter(
+                galleries[toolColumn] == tool
+                && galleries[tabColumn] == tab
+                && galleries[mapColumn] == map
+                && galleries[gameColumn] == game
+            )
+
+        let childrenOfGalleries = galleryDepth
+            .select(
+                child[name], child[toolColumn], child[tabColumn], child[mapColumn], child[gameColumn],
+                galleryDepth[depth] + 1
+            )
+            .join(slaves, on: Self.sameKeys(slaves, masterKey, galleryDepth, galleryKey))
+            .join(child, on: Self.sameKeys(child, galleryKey, slaves, slaveKey))
+
+        let maxDepth = galleryDepth[depth].max
+
+        let maxDepthQuery = galleryDepth
+            .with(
+                galleryDepth,
+                columns: [name, toolColumn, tabColumn, mapColumn, gameColumn, depth],
+                recursive: true,
+                as: galleriesOfTool.union(all: true, childrenOfGalleries)
+            )
+            .select(maxDepth)
+
+        let depths = try dbConnection.readRows(maxDepthQuery) { row in
+            try row.get(maxDepth)
         }
-        
-        if sqlite3_prepare_v2(dbConnection.handle, maxDepthQuery, -1, &statement, nil) == SQLITE_OK {
-            var depths: [Int] = []
-            while sqlite3_step(statement) == SQLITE_ROW {
-                if sqlite3_column_type(statement, 0) == SQLITE_NULL {
-                    return nil
-                } else {
-                    let depth = sqlite3_column_int(statement, 0)
-                    depths.append(Int(depth))
-                }
-            }
-            
-            assert(depths.count == 1)
-            return depths.first
-        } else {
-            let errorMessage = String(cString: sqlite3_errmsg(dbConnection.handle))
-            throw SQLQueryError.genericError(reason: errorMessage)
+
+        if depths.contains(where: { $0 == nil }) {
+            return nil
         }
-        
+
+        assert(depths.count == 1)
+        return depths.first ?? nil
+
     }
-    
+
     /// Returns the depth of a tree with root in the specified master gallery. It returns
     public static func readMaxDepthOfSubgalleryRootedInGallery(
         for dbConnection: Connection,
@@ -2095,65 +2164,79 @@ extension CRUD {
     ) throws -> Int? {
         let galleryTable = DBMS.gallery
         let slavesTable = DBMS.subgallery
-        
-        let maxDepthQuery: String = """
-        WITH RECURSIVE GalleryDepth(\(galleryTable.nameColumn), \(galleryTable.foreignKeys.toolColumn.template), \(galleryTable.foreignKeys.tabColumn.template), \(galleryTable.foreignKeys.mapColumn.template), \(galleryTable.foreignKeys.gameColumn.template), depth) AS (
-            SELECT \(galleryTable.tableName).\(galleryTable.nameColumn.template), \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template), \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template), \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template), \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template),
-                   0 AS depth
-            FROM GALLERY
-            WHERE \(galleryTable.tableName).\(galleryTable.nameColumn.template) = "\(master)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template) = "\(tool)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template) = "\(tab)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template) = "\(map)"
-              AND \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template) =  "\(game)"
 
-            UNION ALL
+        let galleries = galleryTable.table
+        let slaves = slavesTable.table
+        let child = galleries.alias("child")
+        let galleryDepth = SQLite.Table("GalleryDepth")
 
-            SELECT child.\(galleryTable.nameColumn.template), child.\(galleryTable.foreignKeys.toolColumn.template), child.\(galleryTable.foreignKeys.tabColumn.template), child.\(galleryTable.foreignKeys.mapColumn.template), child.\(galleryTable.foreignKeys.gameColumn.template), gd.depth + 1
-            FROM GalleryDepth gd
-            JOIN \(slavesTable.tableName)
-              ON \(slavesTable.tableName).\(slavesTable.masterColumn.template) = gd.\(galleryTable.nameColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.toolColumn.template) = gd.\(galleryTable.foreignKeys.toolColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.tabColumn.template) = gd.\(galleryTable.foreignKeys.tabColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.mapColumn.template) = gd.\(galleryTable.foreignKeys.mapColumn.template)
-             AND \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template) = gd.\(galleryTable.foreignKeys.gameColumn.template)
-            JOIN \(galleryTable.tableName) child
-              ON child.\(galleryTable.nameColumn.template) = \(slavesTable.tableName).\(slavesTable.slaveColumn.template)
-             AND child.\(galleryTable.foreignKeys.toolColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.toolColumn.template)
-             AND child.\(galleryTable.foreignKeys.tabColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.tabColumn.template)
-             AND child.\(galleryTable.foreignKeys.mapColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.mapColumn.template)
-             AND child.\(galleryTable.foreignKeys.gameColumn.template) = \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template)
-        )
-        SELECT MAX(depth) AS max_depth
-        FROM GalleryDepth;
-        """
-        
-        var statement: OpaquePointer?
-        
-        defer {
-            sqlite3_finalize(statement)
+        let name = galleryTable.nameColumn
+        let toolColumn = galleryTable.foreignKeys.toolColumn
+        let tabColumn = galleryTable.foreignKeys.tabColumn
+        let mapColumn = galleryTable.foreignKeys.mapColumn
+        let gameColumn = galleryTable.foreignKeys.gameColumn
+        let galleryKey = [name, toolColumn, tabColumn, mapColumn, gameColumn]
+        let slaveKey = [
+            slavesTable.slaveColumn,
+            slavesTable.foreignKeys.toolColumn,
+            slavesTable.foreignKeys.tabColumn,
+            slavesTable.foreignKeys.mapColumn,
+            slavesTable.foreignKeys.gameColumn
+        ]
+        let masterKey = [
+            slavesTable.masterColumn,
+            slavesTable.foreignKeys.toolColumn,
+            slavesTable.foreignKeys.tabColumn,
+            slavesTable.foreignKeys.mapColumn,
+            slavesTable.foreignKeys.gameColumn
+        ]
+        let depth = SQLite.Expression<Int>("depth")
+
+        let rootGallery = galleries
+            .select(
+                galleries[name], galleries[toolColumn], galleries[tabColumn], galleries[mapColumn], galleries[gameColumn],
+                SQLite.Expression<Int>(value: 0)
+            )
+            .filter(
+                galleries[name] == master
+                && galleries[toolColumn] == tool
+                && galleries[tabColumn] == tab
+                && galleries[mapColumn] == map
+                && galleries[gameColumn] == game
+            )
+
+        let childrenOfGalleries = galleryDepth
+            .select(
+                child[name], child[toolColumn], child[tabColumn], child[mapColumn], child[gameColumn],
+                galleryDepth[depth] + 1
+            )
+            .join(slaves, on: Self.sameKeys(slaves, masterKey, galleryDepth, galleryKey))
+            .join(child, on: Self.sameKeys(child, galleryKey, slaves, slaveKey))
+
+        let maxDepth = galleryDepth[depth].max
+
+        let maxDepthQuery = galleryDepth
+            .with(
+                galleryDepth,
+                columns: [name, toolColumn, tabColumn, mapColumn, gameColumn, depth],
+                recursive: true,
+                as: rootGallery.union(all: true, childrenOfGalleries)
+            )
+            .select(maxDepth)
+
+        let depths = try dbConnection.readRows(maxDepthQuery) { row in
+            try row.get(maxDepth)
         }
-        
-        if sqlite3_prepare_v2(dbConnection.handle, maxDepthQuery, -1, &statement, nil) == SQLITE_OK {
-            var depths: [Int] = []
-            while sqlite3_step(statement) == SQLITE_ROW {
-                if sqlite3_column_type(statement, 0) == SQLITE_NULL {
-                    return nil
-                } else {
-                    let depth = sqlite3_column_int(statement, 0)
-                    depths.append(Int(depth))
-                }
-            }
-            
-            assert(depths.count == 1)
-            return depths.first
-        } else {
-            let errorMessage = String(cString: sqlite3_errmsg(dbConnection.handle))
-            throw SQLQueryError.genericError(reason: errorMessage)
+
+        if depths.contains(where: { $0 == nil }) {
+            return nil
         }
+
+        assert(depths.count == 1)
+        return depths.first ?? nil
     }
-    
-    
+
+
     /// Returns a flat list of the subtree of all the galleries with root in the specified master
     ///
     /// - `GALLERY(name, position, assetsImageName, tool, tab, map, game)`
@@ -2169,97 +2252,79 @@ extension CRUD {
     ) throws -> [SerializedGalleryModel] {
         let galleryTable = DBMS.gallery
         let slavesTable = DBMS.subgallery
-        
-        let findAllSubgalleriesQuery: String = """
-        WITH RECURSIVE SubtreeOfGallery AS (
-            SELECT
-                \(galleryTable.tableName).\(galleryTable.nameColumn.template),
-                \(galleryTable.tableName).\(galleryTable.positionColumn.template),
-                \(galleryTable.tableName).\(galleryTable.assetsImageNameColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template),
-                \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template)
-            FROM \(galleryTable.tableName)
-            WHERE
-                \(galleryTable.tableName).\(galleryTable.nameColumn.template) = "\(master.lowercased())"
-                AND \(galleryTable.tableName).\(galleryTable.foreignKeys.toolColumn.template) = "\(tool.lowercased())"
-                AND \(galleryTable.tableName).\(galleryTable.foreignKeys.tabColumn.template) = "\(tab.lowercased())"
-                AND \(galleryTable.tableName).\(galleryTable.foreignKeys.mapColumn.template) = "\(map.lowercased())"
-                AND \(galleryTable.tableName).\(galleryTable.foreignKeys.gameColumn.template) = "\(game.lowercased())"
 
-            UNION ALL
+        let galleries = galleryTable.table
+        let slaves = slavesTable.table
+        let subgallery = galleries.alias("SUBGALLERY")
+        let subtreeOfGallery = SQLite.Table("SubtreeOfGallery")
 
-            SELECT
-                SUBGALLERY.\(galleryTable.nameColumn.template),
-                SUBGALLERY.\(galleryTable.positionColumn.template),
-                SUBGALLERY.\(galleryTable.assetsImageNameColumn.template),
-                SUBGALLERY.\(galleryTable.foreignKeys.toolColumn.template),
-                SUBGALLERY.\(galleryTable.foreignKeys.tabColumn.template),
-                SUBGALLERY.\(galleryTable.foreignKeys.mapColumn.template),
-                SUBGALLERY.\(galleryTable.foreignKeys.gameColumn.template)
-            FROM
-                \(galleryTable.tableName) SUBGALLERY
-            INNER JOIN \(slavesTable.tableName) ON
-                \(slavesTable.tableName).\(slavesTable.slaveColumn.template) = SUBGALLERY.\(galleryTable.nameColumn.template)
-                AND \(slavesTable.tableName).\(slavesTable.foreignKeys.toolColumn.template) = SUBGALLERY.\(galleryTable.foreignKeys.toolColumn.template)
-                AND \(slavesTable.tableName).\(slavesTable.foreignKeys.tabColumn.template) = SUBGALLERY.\(galleryTable.foreignKeys.tabColumn.template)
-                AND \(slavesTable.tableName).\(slavesTable.foreignKeys.mapColumn.template) = SUBGALLERY.\(galleryTable.foreignKeys.mapColumn.template)
-                AND \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template) = SUBGALLERY.\(galleryTable.foreignKeys.gameColumn.template)
-            INNER JOIN SubtreeOfGallery ON 
-                SubtreeOfGallery.\(galleryTable.nameColumn.template
-        ) = \(slavesTable.tableName).\(slavesTable.masterColumn.template)
-                AND SubtreeOfGallery.\(galleryTable.foreignKeys.toolColumn) = \(slavesTable.tableName).\(slavesTable.foreignKeys.toolColumn.template)
-                AND SubtreeOfGallery.\(galleryTable.foreignKeys.tabColumn) = \(slavesTable.tableName).\(slavesTable.foreignKeys.tabColumn.template)
-                AND SubtreeOfGallery.\(galleryTable.foreignKeys.mapColumn) = \(slavesTable.tableName).\(slavesTable.foreignKeys.mapColumn.template)
-                AND SubtreeOfGallery.\(galleryTable.foreignKeys.gameColumn) = \(slavesTable.tableName).\(slavesTable.foreignKeys.gameColumn.template)
-        )
-        SELECT * FROM SubtreeOfGallery;
-        """
-        
-        var statement: OpaquePointer?
-        
-        defer {
-            sqlite3_finalize(statement)
-        }
-        
-        if sqlite3_prepare_v2(dbConnection.handle, findAllSubgalleriesQuery, -1, &statement, nil) == SQLITE_OK {
-            var subgalleries: [SerializedGalleryModel] = []
-            
-            while sqlite3_step(statement) == SQLITE_ROW {
-                /*
-                 Column 0: name String
-                 Column 1: position Int
-                 Column 2: assetsImageName: String?
-                 Column 3: tool: String
-                 Column 4: tab: String
-                 Column 5: map: String
-                 Column 6: game: String
-                 */
-                
-                let nameColumn = String(cString: sqlite3_column_text(statement, 0))
-                let positionColumn = sqlite3_column_int(statement, 1)
-                let assetsImageNameColumn = sqlite3_column_type(statement, 2) != SQLITE_NULL ? String(cString: sqlite3_column_text(statement,2)) : nil
-                let toolColumn = String(cString: sqlite3_column_text(statement, 3))
-                let tabColumn = String(cString: sqlite3_column_text(statement, 4))
-                let mapColumn = String(cString: sqlite3_column_text(statement, 5))
-                let gameColumn = String(cString: sqlite3_column_text(statement, 6))
-                
-                subgalleries.append(SerializedGalleryModel(
-                    name: nameColumn,
-                    position: Int(positionColumn),
-                    assetsImageName: assetsImageNameColumn,
-                    tool: toolColumn,
-                    tab: tabColumn,
-                    map: mapColumn,
-                    game: gameColumn
-                ))
-            }
-            
-            return subgalleries
-        } else {
-            let errorMessage = String(cString: sqlite3_errmsg(dbConnection.handle))
-            throw SQLQueryError.genericError(reason: errorMessage)
+        let name = galleryTable.nameColumn
+        let position = galleryTable.positionColumn
+        let assetsImageName = galleryTable.assetsImageNameColumn
+        let toolColumn = galleryTable.foreignKeys.toolColumn
+        let tabColumn = galleryTable.foreignKeys.tabColumn
+        let mapColumn = galleryTable.foreignKeys.mapColumn
+        let gameColumn = galleryTable.foreignKeys.gameColumn
+        let galleryKey = [name, toolColumn, tabColumn, mapColumn, gameColumn]
+        let slaveKey = [
+            slavesTable.slaveColumn,
+            slavesTable.foreignKeys.toolColumn,
+            slavesTable.foreignKeys.tabColumn,
+            slavesTable.foreignKeys.mapColumn,
+            slavesTable.foreignKeys.gameColumn
+        ]
+        let masterKey = [
+            slavesTable.masterColumn,
+            slavesTable.foreignKeys.toolColumn,
+            slavesTable.foreignKeys.tabColumn,
+            slavesTable.foreignKeys.mapColumn,
+            slavesTable.foreignKeys.gameColumn
+        ]
+
+        let rootGallery = galleries
+            .select(
+                galleries[name], galleries[position], galleries[assetsImageName],
+                galleries[toolColumn], galleries[tabColumn], galleries[mapColumn], galleries[gameColumn]
+            )
+            .filter(
+                galleries[name] == master.lowercased()
+                && galleries[toolColumn] == tool.lowercased()
+                && galleries[tabColumn] == tab.lowercased()
+                && galleries[mapColumn] == map.lowercased()
+                && galleries[gameColumn] == game.lowercased()
+            )
+
+        let subgalleriesOfSubtree = subgallery
+            .select(
+                subgallery[name], subgallery[position], subgallery[assetsImageName],
+                subgallery[toolColumn], subgallery[tabColumn], subgallery[mapColumn], subgallery[gameColumn]
+            )
+            .join(slaves, on: Self.sameKeys(slaves, slaveKey, subgallery, galleryKey))
+            .join(subtreeOfGallery, on: Self.sameKeys(subtreeOfGallery, galleryKey, slaves, masterKey))
+
+        let findAllSubgalleriesQuery = subtreeOfGallery
+            .with(
+                subtreeOfGallery,
+                columns: [name, position, assetsImageName, toolColumn, tabColumn, mapColumn, gameColumn],
+                recursive: true,
+                as: rootGallery.union(all: true, subgalleriesOfSubtree)
+            )
+            .select(
+                subtreeOfGallery[name], subtreeOfGallery[position], subtreeOfGallery[assetsImageName],
+                subtreeOfGallery[toolColumn], subtreeOfGallery[tabColumn], subtreeOfGallery[mapColumn],
+                subtreeOfGallery[gameColumn]
+            )
+
+        return try dbConnection.readRows(findAllSubgalleriesQuery) { row in
+            SerializedGalleryModel(
+                name: try row.get(subtreeOfGallery[name]),
+                position: try row.get(subtreeOfGallery[position]),
+                assetsImageName: try row.get(subtreeOfGallery[assetsImageName]),
+                tool: try row.get(subtreeOfGallery[toolColumn]),
+                tab: try row.get(subtreeOfGallery[tabColumn]),
+                map: try row.get(subtreeOfGallery[mapColumn]),
+                game: try row.get(subtreeOfGallery[gameColumn])
+            )
         }
     }
     
@@ -2285,7 +2350,7 @@ extension CRUD {
         )
         
         
-        let positions = try dbConnection.prepare(findGalleryQuery).map { result in
+        let positions = try dbConnection.readAll(findGalleryQuery).map { result in
             return result[findImageQuery.positionColumn]
         }
         
@@ -2297,6 +2362,7 @@ extension CRUD {
     /// - `GALLERY(name, position, assetsImageName, tool, tab, map, game)`
     /// - `PK(name, tool, tab, map, game)`
     /// - `FK(tool, tab, map, game) REFERENCES TOOL(name, tab, map, game) ON DELETE CASCADE ON UPDATE CASCADE`
+    /// The gallery `gallery` is a subgallery of in `tool`, or `nil` for a first-level gallery.
     internal static func readMasterForGallery(
         for dbConnection: Connection,
         gallery: String,
@@ -2307,33 +2373,29 @@ extension CRUD {
     ) throws -> SerializedGalleryModel? {
         let slavesTable = DBMS.subgallery
         let galleryTable = DBMS.gallery
-        
+
         let findMasterQuery = galleryTable.table
-            .select(
-                galleryTable.nameColumn,
-                galleryTable.assetsImageNameColumn,
-                galleryTable.positionColumn,
-                galleryTable.foreignKeys.gameColumn,
-                galleryTable.foreignKeys.mapColumn,
-                galleryTable.foreignKeys.tabColumn,
-                galleryTable.foreignKeys.toolColumn
-            )
+            .select(galleryTable.table[*])
             .join(
                 slavesTable.table,
-                on: slavesTable.slaveColumn == gallery &&
-                slavesTable.masterColumn == galleryTable.nameColumn &&
-                slavesTable.foreignKeys.gameColumn == galleryTable.foreignKeys.gameColumn &&
-                slavesTable.foreignKeys.mapColumn == galleryTable.foreignKeys.mapColumn &&
-                slavesTable.foreignKeys.tabColumn == galleryTable.foreignKeys.tabColumn &&
-                slavesTable.foreignKeys.toolColumn == galleryTable.foreignKeys.toolColumn
-        )
-        
-        let masters = try dbConnection.prepare(findMasterQuery).map { result in
-            return SerializedGalleryModel(result)
-        }
+                on: slavesTable.table[slavesTable.masterColumn] == galleryTable.table[galleryTable.nameColumn] &&
+                slavesTable.table[slavesTable.foreignKeys.gameColumn] == galleryTable.table[galleryTable.foreignKeys.gameColumn] &&
+                slavesTable.table[slavesTable.foreignKeys.mapColumn] == galleryTable.table[galleryTable.foreignKeys.mapColumn] &&
+                slavesTable.table[slavesTable.foreignKeys.tabColumn] == galleryTable.table[galleryTable.foreignKeys.tabColumn] &&
+                slavesTable.table[slavesTable.foreignKeys.toolColumn] == galleryTable.table[galleryTable.foreignKeys.toolColumn]
+            )
+            .filter(
+                slavesTable.table[slavesTable.slaveColumn] == gallery.lowercased() &&
+                slavesTable.table[slavesTable.foreignKeys.gameColumn] == game.lowercased() &&
+                slavesTable.table[slavesTable.foreignKeys.mapColumn] == map.lowercased() &&
+                slavesTable.table[slavesTable.foreignKeys.tabColumn] == tab.lowercased() &&
+                slavesTable.table[slavesTable.foreignKeys.toolColumn] == tool.lowercased()
+            )
 
-        assert(masters.count <= 0)
-        return masters.first
+        // At most one row: HAS_SUBGALLERY's primary key holds the slave's full key.
+        return try dbConnection.readAll(findMasterQuery).first.map { result in
+            SerializedGalleryModel(result, namespaceColumns: true)
+        }
     }
     
     // MARK: - TOOLS
@@ -2356,7 +2418,7 @@ extension CRUD {
                 tools.foreignKeys.tabColumn == tab
             ).order(tools.positionColumn)
         
-        return try dbConnection.prepare(findToolsQuery).map { result in
+        return try dbConnection.readAll(findToolsQuery).map { result in
             return SerializedToolModel(result)
         }
     }
@@ -2380,7 +2442,7 @@ extension CRUD {
             toolTable.foreignKeys.tabColumn == tab.lowercased()
         )
         
-        let positions = try dbConnection.prepare(findToolQuery).map { result in
+        let positions = try dbConnection.readAll(findToolQuery).map { result in
             return result[toolTable.positionColumn]
         }
         
@@ -2401,17 +2463,33 @@ extension CRUD {
     ) throws -> SerializedTabModel? {
         let toolTable = DBMS.tool
         
-        let findTabQuery = toolTable.table.filter(
+        let tabTable = DBMS.tab
+
+        // TOOL rows only name their tab; the TAB rows hold the rest (a TOOL row has no `rating`, for one).
+        let findTabNamesQuery = toolTable.table.select(toolTable.foreignKeys.tabColumn).filter(
             toolTable.nameColumn == tool.lowercased() &&
             toolTable.foreignKeys.gameColumn == game.lowercased() &&
             toolTable.foreignKeys.mapColumn == map.lowercased()
         )
-        
-        let tabs = try dbConnection.prepare(findTabQuery).map { result in
+
+        let tabNames = try dbConnection.readAll(findTabNamesQuery).map { toolRow in
+            return toolRow[toolTable.foreignKeys.tabColumn]
+        }
+
+        let findTabQuery = tabTable.table.filter(
+            tabNames.contains(tabTable.nameColumn) &&
+            tabTable.foreignKeys.mapColumn == map.lowercased() &&
+            tabTable.foreignKeys.gameColumn == game.lowercased()
+        )
+
+        let tabs = try dbConnection.readAll(findTabQuery).map { result in
             return SerializedTabModel(result)
         }
         
-        assert(tabs.count <= 1)
+        // TOOL's key is (name, tab, map, game): the same tool name can appear in several tabs of a map.
+        guard tabs.count <= 1 else {
+            throw SQLQueryError.readError(reason: "\(tool) is in \(tabs.count) tabs of \(game)/\(map), not in one.")
+        }
         
         return tabs.first
     }

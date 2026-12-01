@@ -1,6 +1,5 @@
 import Foundation
 import SQLite
-import SQLite3
 
 public enum UpdateError: Error {
     case validationError(reason: String)
@@ -28,11 +27,8 @@ public extension CRUD {
     ) throws -> Int {
         let matches = Self.hexValidatingRegex.matches(in: colorHex, range: NSRange(colorHex.startIndex..., in: colorHex))
         
-        let stringResults = matches.map {
-            String(colorHex[Range($0.range, in: colorHex)!])
-        }
-
-        if stringResults.count != 1 && stringResults.first!.count != colorHex.count {
+        // The pattern is anchored, so a valid hex is exactly one match spanning the whole string.
+        if matches.count != 1 {
             throw UpdateError.validationError(reason: "The provided color hex \(colorHex) couldn't be validated.")
         }
         
@@ -53,22 +49,23 @@ public extension CRUD {
             outlineTable.foreignKeys.gameColumn == game.lowercased()
         )
         
+        let changes: Int
         if let opacity = opacity {
-            try dbConnection.run(
+            changes = try dbConnection.run(
                 outlineToUpdate.update(
                     outlineTable.colorHexColumn <- colorHex,
                     outlineTable.opacityColumn <- opacity
                 )
             )
         } else {
-            try dbConnection.run(
+            changes = try dbConnection.run(
                 outlineToUpdate.update(
                     outlineTable.colorHexColumn <- colorHex
                 )
             )
         }
          
-        return dbConnection.changes
+        return changes
     }
     
     
@@ -105,13 +102,11 @@ public extension CRUD {
             outlineTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             outlineToUpdate.update(
                 outlineTable.opacityColumn <- opacity
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -143,13 +138,11 @@ public extension CRUD {
             outlineTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             outlineToUpdate.update(
                 outlineTable.isActiveColumn <- isActive
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -188,7 +181,7 @@ public extension CRUD {
             outline.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             outlineToUpdate.update(
                 outline.boundingBoxOriginXColumn <- newOrigin.x,
                 outline.boundingBoxOriginYColumn <- newOrigin.y,
@@ -196,8 +189,6 @@ public extension CRUD {
                 outline.boundingBoxHeightColumn <- newSize.height
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -228,13 +219,11 @@ public extension CRUD {
             outline.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             outlineToUpdate.update(
                 outline.resourceNameColumn <- newResourceName.lowercased()
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -252,25 +241,26 @@ public extension CRUD {
         map: String,
         game: String
     ) throws {
-        let sqlite3Connection = dbConnection.handle
+        let gallery = gallery.lowercased()
+        let tool = tool.lowercased()
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let outline = DBMS.outline
-        
-        try DBMS.performSQLStatement(
-            for: sqlite3Connection,
-            query: """
-            UPDATE \(outline.tableName) 
-            SET \(outline.isActiveColumn.template) = (
-                    CASE WHEN \(outline.isActiveColumn.template) = 0 THEN 1
-                    ELSE 0 END
-            ) 
-            WHERE \(outline.foreignKeys.imageColumn.template) = "\(image)" AND 
-                  \(outline.foreignKeys.galleryColumn.template) = "\(gallery)" AND
-                  \(outline.foreignKeys.toolColumn.template) = "\(tool)" AND
-                  \(outline.foreignKeys.tabColumn.template) = "\(tab)" AND
-                  \(outline.foreignKeys.mapColumn.template) = "\(map)" AND
-                  \(outline.foreignKeys.gameColumn.template) = "\(game)"
-            """
+
+        let toggleQuery = outline.table.where(
+            outline.foreignKeys.imageColumn == image &&
+            outline.foreignKeys.galleryColumn == gallery &&
+            outline.foreignKeys.toolColumn == tool &&
+            outline.foreignKeys.tabColumn == tab &&
+            outline.foreignKeys.mapColumn == map &&
+            outline.foreignKeys.gameColumn == game
+        ).update(
+            outline.isActiveColumn <- !outline.isActiveColumn
         )
+
+        _ = try dbConnection.run(toggleQuery)
     }
     
     /// - `OUTLINE(resourceName, colorHex, isActive, opacity, boundingBoxOriginX, boundingBoxOriginY,boundingBoxWidth, boundingBoxHeight, image, gallery, tool, tab, map, game)`
@@ -318,6 +308,12 @@ public extension CRUD {
         produce: @escaping (inout SerializedOutlineModel.WritableDraft) -> Void,
         validate: @escaping ([SerializedOutlineModel]) -> Bool
     ) throws -> Int {
+        let gallery = gallery.lowercased()
+        let tool = tool.lowercased()
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let outlineTable = DBMS.outline
         
         let findBoundingCirclesForImage = outlineTable.table.filter(
@@ -329,7 +325,7 @@ public extension CRUD {
             outlineTable.foreignKeys.gameColumn == game
         )
         
-        let outlinesModels = try dbConnection.prepare(findBoundingCirclesForImage).map { outlineRow in
+        let outlinesModels = try dbConnection.readAll(findBoundingCirclesForImage).map { outlineRow in
             return SerializedOutlineModel(outlineRow)
         }
                 
@@ -346,13 +342,13 @@ public extension CRUD {
             
             guard validate(outlinesModelsDrafts.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             
             try outlinesModelsDrafts.forEach { outlineDraft in
                 if outlineDraft.didOpacityChange() {
                     
-                    changesCount += try Self.updateOutlineOpacity(
+                    let updatedRows = try Self.updateOutlineOpacity(
                         for: dbConnection,
                         opacity: outlineDraft.getOpacity(),
                         image: image,
@@ -362,14 +358,15 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
+                    changesCount += updatedRows
                     
                     #if DEBUG
-                    self.logger.info("Updated \(dbConnection.changes) rows in \(#function)")
+                    self.logger.info("Updated \(updatedRows) rows in \(#function)")
                     #endif
                 }
                 
                 if outlineDraft.didColorHexChange() {
-                    changesCount += try Self.updateOutlineColor(
+                    let updatedRows = try Self.updateOutlineColor(
                         for: dbConnection,
                         colorHex: outlineDraft.getColorHex(),
                         opacity: outlineDraft.getOpacity(),
@@ -380,14 +377,15 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
+                    changesCount += updatedRows
                     
                     #if DEBUG
-                    self.logger.info("Updated \(dbConnection.changes) rows in \(#function)")
+                    self.logger.info("Updated \(updatedRows) rows in \(#function)")
                     #endif
                 }
                 
                 if outlineDraft.didIsActiveChange() {
-                    changesCount += try Self.updateIsOutlineActive(
+                    let updatedRows = try Self.updateIsOutlineActive(
                         for: dbConnection,
                         isActive: outlineDraft.isActive(),
                         image: image,
@@ -397,16 +395,17 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
+                    changesCount += updatedRows
                     
                     #if DEBUG
-                    self.logger.info("Updated \(dbConnection.changes) rows in \(#function)")
+                    self.logger.info("Updated \(updatedRows) rows in \(#function)")
                     #endif
                 }
                 
                 if outlineDraft.didBoundingBoxChange() {
                     let newBoundingBox = outlineDraft.getBoundingBox()
                     
-                    changesCount += try Self.updateOutlineBoundingBox(
+                    let updatedRows = try Self.updateOutlineBoundingBox(
                         for: dbConnection,
                         newOrigin: newBoundingBox.origin,
                         newSize: newBoundingBox.size,
@@ -417,14 +416,15 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
+                    changesCount += updatedRows
                     
                     #if DEBUG
-                    self.logger.info("Updated \(dbConnection.changes) rows in \(#function)")
+                    self.logger.info("Updated \(updatedRows) rows in \(#function)")
                     #endif
                 }
                 
                 if outlineDraft.didResourceNameChange() {
-                    changesCount += try Self.updateOutlineResourceName(
+                    let updatedRows = try Self.updateOutlineResourceName(
                         for: dbConnection,
                         newResourceName: outlineDraft.getResourceName(),
                         image: image,
@@ -434,9 +434,10 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
+                    changesCount += updatedRows
                     
                     #if DEBUG
-                    self.logger.info("Updated \(dbConnection.changes) rows in \(#function)")
+                    self.logger.info("Updated \(updatedRows) rows in \(#function)")
                     #endif
                 }
             }
@@ -466,11 +467,8 @@ public extension CRUD {
     ) throws -> Int {
         let matches = Self.hexValidatingRegex.matches(in: colorHex, range: NSRange(colorHex.startIndex..., in: colorHex))
         
-        let stringResults = matches.map {
-            String(colorHex[Range($0.range, in: colorHex)!])
-        }
-
-        if stringResults.count != 1 && stringResults.first!.count != colorHex.count {
+        // The pattern is anchored, so a valid hex is exactly one match spanning the whole string.
+        if matches.count != 1 {
             throw UpdateError.validationError(reason: "The provided color hex \(colorHex) couldn't be validated.")
         }
         
@@ -491,22 +489,23 @@ public extension CRUD {
             boundingCircle.foreignKeys.gameColumn == game.lowercased()
         )
         
+        let changes: Int
         if let opacity = opacity {
-            try dbConnection.run(
+            changes = try dbConnection.run(
                 boundingCircleToUpdate.update(
                     boundingCircle.colorHexColumn <- colorHex,
                     boundingCircle.opacityColumn <- opacity
                 )
             )
         } else {
-            try dbConnection.run(
+            changes = try dbConnection.run(
                 boundingCircleToUpdate.update(
                     boundingCircle.colorHexColumn <- colorHex
                 )
             )
         }
         
-        return dbConnection.changes
+        return changes
     }
     
     
@@ -544,13 +543,11 @@ public extension CRUD {
             boundingCircleTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             boundingCircleToUpdate.update(
                 boundingCircleTable.opacityColumn <- opacity
             )
         )
-        
-        return dbConnection.changes
     }
     
     /// Updates the flag specifing whether or not the bounding circle should be visible by default.
@@ -568,6 +565,30 @@ public extension CRUD {
         map: String,
         game: String
     ) throws -> Void {
+        try Self.updateIsBoundingCircleActiveCounting(
+            for: dbConnection,
+            isActive: isActive,
+            image: image,
+            gallery: gallery,
+            tool: tool,
+            tab: tab,
+            map: map,
+            game: game
+        )
+    }
+    
+    
+    /// Same as `updateIsBoundingCircleActive`, returning the number of rows changed by its UPDATE.
+    @discardableResult private static func updateIsBoundingCircleActiveCounting(
+        for dbConnection: Connection,
+        isActive: Bool,
+        image: String,
+        gallery: String,
+        tool: String,
+        tab: String,
+        map: String,
+        game: String
+    ) throws -> Int {
         
         let boundingCircleTable = DBMS.boundingCircle
         
@@ -580,7 +601,7 @@ public extension CRUD {
             boundingCircleTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             boundingCircleToUpdate.update(
                 boundingCircleTable.isActiveColumn <- isActive
             )
@@ -605,6 +626,30 @@ public extension CRUD {
         map: String,
         game: String
     ) throws -> Void {
+        try Self.updateBoundingCircleCenterCounting(
+            for: dbConnection,
+            newCenter: newCenter,
+            image: image,
+            gallery: gallery,
+            tool: tool,
+            tab: tab,
+            map: map,
+            game: game
+        )
+    }
+    
+    
+    /// Same as `updateBoundingCircleCenter`, returning the number of rows changed by its UPDATE.
+    @discardableResult private static func updateBoundingCircleCenterCounting(
+        for dbConnection: Connection,
+        newCenter: CGPoint?,
+        image: String,
+        gallery: String,
+        tool: String,
+        tab: String,
+        map: String,
+        game: String
+    ) throws -> Int {
         assert(newCenter?.x ?? 0 >= 0 && newCenter?.x ?? 0 <= 1)
         assert(newCenter?.y ?? 0 >= 0 && newCenter?.y ?? 0 <= 1)
         
@@ -619,7 +664,7 @@ public extension CRUD {
             boundingCircleTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             boundingCircleToUpdate.update(
                 boundingCircleTable.normalizedCenterXColumn <- newCenter?.x,
                 boundingCircleTable.normalizedCenterYColumn <- newCenter?.y
@@ -644,6 +689,30 @@ public extension CRUD {
         map: String,
         game: String
     ) throws -> Void {
+        try Self.updateBoundingCircleIdleDiameterCounting(
+            for: dbConnection,
+            newDiameter: newDiameter,
+            image: image,
+            gallery: gallery,
+            tool: tool,
+            tab: tab,
+            map: map,
+            game: game
+        )
+    }
+    
+    
+    /// Same as `updateBoundingCircleIdleDiameter`, returning the number of rows changed by its UPDATE.
+    @discardableResult private static func updateBoundingCircleIdleDiameterCounting(
+        for dbConnection: Connection,
+        newDiameter: Double?,
+        image: String,
+        gallery: String,
+        tool: String,
+        tab: String,
+        map: String,
+        game: String
+    ) throws -> Int {
         assert(newDiameter ?? 0 >= 0 && newDiameter ?? 0 <= 1)
         
         let boundingCircleTable = DBMS.boundingCircle
@@ -657,7 +726,7 @@ public extension CRUD {
             boundingCircleTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             boundingCircleToUpdate.update(
                 boundingCircleTable.idleDiameterColumn <- newDiameter
             )
@@ -717,27 +786,28 @@ public extension CRUD {
         map: String,
         game: String
     ) throws -> Int {
-        let sqlite3Connection = dbConnection.handle
+        let gallery = gallery.lowercased()
+        let tool = tool.lowercased()
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let boundingCircle = DBMS.boundingCircle
-        
-        try DBMS.performSQLStatement(
-            for: sqlite3Connection,
-            query: """
-            UPDATE \(boundingCircle.tableName) 
-            SET \(boundingCircle.isActiveColumn.template) = (
-                    CASE WHEN \(boundingCircle.isActiveColumn.template) = 0 THEN 1
-                    ELSE 0 END
-            ) 
-            WHERE \(boundingCircle.foreignKeys.imageColumn.template) = "\(image)" AND 
-                  \(boundingCircle.foreignKeys.galleryColumn.template) = "\(gallery)" AND
-                  \(boundingCircle.foreignKeys.toolColumn.template) = "\(tool)" AND
-                  \(boundingCircle.foreignKeys.tabColumn.template) = "\(tab)" AND
-                  \(boundingCircle.foreignKeys.mapColumn.template) = "\(map)" AND
-                  \(boundingCircle.foreignKeys.gameColumn.template) = "\(game)"
-            """
+
+        let toggleQuery = boundingCircle.table.where(
+            boundingCircle.foreignKeys.imageColumn == image &&
+            boundingCircle.foreignKeys.galleryColumn == gallery &&
+            boundingCircle.foreignKeys.toolColumn == tool &&
+            boundingCircle.foreignKeys.tabColumn == tab &&
+            boundingCircle.foreignKeys.mapColumn == map &&
+            boundingCircle.foreignKeys.gameColumn == game
+        ).update(
+            boundingCircle.isActiveColumn <- !boundingCircle.isActiveColumn
         )
+
+        let changes = try dbConnection.run(toggleQuery)
         
-        return Int(sqlite3_changes(sqlite3Connection));
+        return changes
     }
     
     /// - `BOUNDING_CIRCLE(colorHex, isActive, opacity, idleDiameter, normalizedCenterX, normalizedCenterY, image, gallery, tool, tab, map, game)`
@@ -764,13 +834,11 @@ public extension CRUD {
             boundingCircle.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             outlineToUpdate.update(
                 boundingCircle.foreignKeys.tabColumn <- newTab.lowercased()
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -788,6 +856,12 @@ public extension CRUD {
         produce: @escaping (inout SerializedBoundingCircleModel.WritableDraft) -> Void,
         validate: @escaping ([SerializedBoundingCircleModel]) -> Bool
     ) throws -> Int {
+        let gallery = gallery.lowercased()
+        let tool = tool.lowercased()
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let boundingCircleTable = DBMS.boundingCircle
         
         let findBoundingCirclesForImage = boundingCircleTable.table.filter(
@@ -799,8 +873,8 @@ public extension CRUD {
             boundingCircleTable.foreignKeys.gameColumn == game
         )
         
-        let boundingCirclesModels = try dbConnection.prepare(findBoundingCirclesForImage).map { boundingCircleRow in
-            return SerializedBoundingCircleModel(boundingCircleRow)
+        let boundingCirclesModels = try dbConnection.readAll(findBoundingCirclesForImage).map { boundingCircleRow in
+            return try SerializedBoundingCircleModel(boundingCircleRow)
         }
            
         var boundingCirclesModelsDrafts = boundingCirclesModels.map { bcModel in
@@ -816,11 +890,11 @@ public extension CRUD {
             
             guard validate(boundingCirclesModelsDrafts.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             try boundingCirclesModelsDrafts.forEach { boundingCircleDraft in
                 if boundingCircleDraft.didOpacityChange() {
-                    try Self.updateBoundingCircleOpacity(
+                    changesCount += try Self.updateBoundingCircleOpacity(
                         for: dbConnection,
                         opacity: boundingCircleDraft.getOpacity(),
                         image: image,
@@ -830,12 +904,10 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
-                    
-                    changesCount += dbConnection.changes
                 }
                 
                 if boundingCircleDraft.didColorHexChange() {
-                    try Self.updateBoundingCircleColor(
+                    changesCount += try Self.updateBoundingCircleColor(
                         for: dbConnection,
                         colorHex: boundingCircleDraft.getColorHex(),
                         opacity: boundingCircleDraft.getOpacity(),
@@ -846,12 +918,10 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
-                    
-                    changesCount += dbConnection.changes
                 }
                 
                 if boundingCircleDraft.didIsActiveChange() {
-                    try Self.updateIsBoundingCircleActive(
+                    changesCount += try Self.updateIsBoundingCircleActiveCounting(
                         for: dbConnection,
                         isActive: boundingCircleDraft.isActive(),
                         image: image,
@@ -861,12 +931,10 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
-                    
-                    changesCount += dbConnection.changes
                 }
                 
                 if boundingCircleDraft.didIdleDiameterChange() {
-                    try Self.updateBoundingCircleIdleDiameter(
+                    changesCount += try Self.updateBoundingCircleIdleDiameterCounting(
                         for: dbConnection,
                         newDiameter: boundingCircleDraft.getIdleDiameter(),
                         image: image,
@@ -876,12 +944,10 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
-                    
-                    changesCount += dbConnection.changes
                 }
                 
                 if boundingCircleDraft.didNormalizedCenterChange() {
-                    try Self.updateBoundingCircleCenter(
+                    changesCount += try Self.updateBoundingCircleCenterCounting(
                         for: dbConnection,
                         newCenter: boundingCircleDraft.getNormalizedCenter(),
                         image: image,
@@ -891,8 +957,6 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
-                    
-                    changesCount += dbConnection.changes
                 }
             }
         }
@@ -929,8 +993,7 @@ public extension CRUD {
             imageVariant.bottomBarIconColumn <- bottomBarIcon.lowercased()
         )
         
-        try dbConnection.run(variantToUpdate)
-        return dbConnection.changes
+        return try dbConnection.run(variantToUpdate)
     }
     
     
@@ -962,8 +1025,7 @@ public extension CRUD {
             imageVariant.goBackBottomBarIconColumn <- goBackBottomBarIcon?.lowercased()
         )
         
-        try dbConnection.run(variantToUpdate)
-        return dbConnection.changes
+        return try dbConnection.run(variantToUpdate)
     }
     
     /// - `IMAGE_VARIANT(master, slave, variant, bottomBarIcon, boundingFrameOriginX, boundingFrameOriginY, boundingFrameWidth, boundingFrameHeight, gallery, tool, tab, map, game)`
@@ -1004,8 +1066,7 @@ public extension CRUD {
             imageVariant.boundingFrameHeightColumn <- size?.height
         )
         
-        try dbConnection.run(variantToUpdate)
-        return dbConnection.changes
+        return try dbConnection.run(variantToUpdate)
     }
     
     
@@ -1055,15 +1116,15 @@ public extension CRUD {
                 produce(&variantsDrafts[i])
             }
             
-            guard validate(variantsDrafts.map({ model in
-                return model.getImmutableCopy()
+            guard validate(try variantsDrafts.map({ model in
+                return try model.getImmutableCopy()
             })) else {
-                fatalError("Failed to validate variants drafts model")
+                throw SQLQueryError.unsatisfiedConvention(reason: "Failed to validate variants drafts model")
             }
             
             try variantsDrafts.forEach { variantDraftModel in
                 if variantDraftModel.didBottomBarIconUpdate() {
-                    try Self.updateImageVariantBottomBarIcon(
+                    changesCount += try Self.updateImageVariantBottomBarIcon(
                         for: dbConnection,
                         bottomBarIcon: variantDraftModel.getBottomBarIcon(),
                         master: master,
@@ -1074,12 +1135,10 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
-                    
-                    changesCount += dbConnection.changes
                 }
                 
                 if variantDraftModel.didGoBackBottomBarIconUpdate() {
-                    try Self.updateImageVariantGoBackBottomBarIcon(
+                    changesCount += try Self.updateImageVariantGoBackBottomBarIcon(
                         for: dbConnection,
                         goBackBottomBarIcon: variantDraftModel.getGoBackBottomBarIcon(),
                         master: master,
@@ -1090,8 +1149,6 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
-                    
-                    changesCount += dbConnection.changes
                 }
                 
                 if variantDraftModel.didOriginUpdate() || variantDraftModel.didSizeUpdate() {
@@ -1100,7 +1157,7 @@ public extension CRUD {
                     
                     assert(updatedSize != nil && updatedOrigin != nil || updatedSize == nil && updatedOrigin == nil)
                     
-                    try Self.updateImageVariantBoundingFrame(
+                    changesCount += try Self.updateImageVariantBoundingFrame(
                         for: dbConnection,
                         origin: updatedOrigin,
                         size: updatedSize,
@@ -1112,8 +1169,6 @@ public extension CRUD {
                         map: map,
                         game: game
                     )
-                    
-                    changesCount += dbConnection.changes
                 }
             }
         }
@@ -1150,13 +1205,11 @@ public extension CRUD {
             visualMediaTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             imageToUpdate.update(
                 visualMediaTable.nameColumn <- newName.lowercased()
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -1186,13 +1239,11 @@ public extension CRUD {
             visualMediaTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             imageToUpdate.update(
                 visualMediaTable.descriptionColumn <- caption.lowercased()
             )
         )
-        
-        return dbConnection.changes
     }
     
     /// - `VisualMedia(type, extension, name, description, position, searchLabel, gallery, tool, tab, map, game)`
@@ -1219,13 +1270,11 @@ public extension CRUD {
             visualMediaTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             imageToUpdate.update(
-                visualMediaTable.descriptionColumn <- newTab.lowercased()
+                visualMediaTable.foreignKeys.tabColumn <- newTab.lowercased()
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -1256,13 +1305,11 @@ public extension CRUD {
             visualMediaTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             imageToUpdate.update(
                 visualMediaTable.searchLabelColumn <- searchLabel?.lowercased()
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -1296,13 +1343,11 @@ public extension CRUD {
             visualMediaTable.foreignKeys.gameColumn == game.lowercased()
         )
         
-        try dbConnection.run(
+        return try dbConnection.run(
             imageToUpdate.update(
                 visualMediaTable.positionColumn <- position
             )
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -1314,6 +1359,9 @@ public extension CRUD {
     /// - `FK(gallery, tool, tab, map, game) REFERENCES GALLERY(name, tool, tab, map, game)`
     ///
     /// - Note: An assumption is made that `produce` doesn't alter the order of the input array
+    /// Lets `produce` reorder the first-level medias of `gallery`, then writes every position that changed.
+    ///
+    /// - Parameter image: Unused: each changed media is updated by its own name. Kept for source compatibility.
     @discardableResult static func updateVisualMediaPositions(
         for dbConnection: Connection,
         image: String,
@@ -1326,11 +1374,11 @@ public extension CRUD {
     ) throws -> Int {
         if let firstLevelImagesForGallery = try Self.readFirstLevelMasterImagesForGallery(
             for: dbConnection,
-            game: game,
-            map: map,
-            tab: tab,
-            tool: tool,
-            gallery: gallery,
+            game: game.lowercased(),
+            map: map.lowercased(),
+            tab: tab.lowercased(),
+            tool: tool.lowercased(),
+            gallery: gallery.lowercased(),
             options: []
         )[.medias] as? [any SerializedVisualMediaModel] {
             guard firstLevelImagesForGallery.count > 0 else { return 0 }
@@ -1347,11 +1395,12 @@ public extension CRUD {
             
             let updatedModelsPositions: [Int] = updatedModels.map { model in
                 return model.getPosition()
-            }.countingSorted()
+            }.sorted()
             
-            assert(updatedModelsPositions.count == firstLevelImagesForGallery.count)
-            assert(updatedModelsPositions[0] == 0)
-            assert(updatedModelsPositions[updatedModelsPositions.count - 1] ==  updatedModelsPositions.count - 1)
+            // The new positions must span 0..<count with no duplicates.
+            guard updatedModelsPositions == Array(0..<updatedModelsPositions.count) else {
+                throw SQLQueryError.unsatisfiedConvention(reason: "The updated positions \(updatedModelsPositions) don't span 0..<\(updatedModelsPositions.count). Aborting.")
+            }
             
             var changesCount: Int = 0
             try updatedModels.enumerated().forEach { i, model in
@@ -1359,7 +1408,7 @@ public extension CRUD {
                     changesCount += try Self.updateVisualMediaPosition(
                         for: dbConnection,
                         position: model.getPosition(),
-                        image: image.lowercased(),
+                        image: firstLevelImagesForGallery[i].getName(),
                         gallery: gallery.lowercased(),
                         tool: tool.lowercased(),
                         tab: tab.lowercased(),
@@ -1372,7 +1421,9 @@ public extension CRUD {
             return changesCount
         } else {
             self.logger.error("Tried to cast `.medias` result for \(String(describing: Self.readFirstLevelMasterImagesForGallery)) to [\(String(describing: SerializedImageModel.self))] but cast unexpectedly fail.")
-            fatalError()
+            throw SQLQueryError.readError(
+                reason: "Tried to cast `.medias` result for \(String(describing: Self.readFirstLevelMasterImagesForGallery)) to [\(String(describing: SerializedImageModel.self))] but cast unexpectedly failed."
+            )
         }
     }
     
@@ -1391,6 +1442,12 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Int {
+        let gallery = gallery.lowercased()
+        let tool = tool.lowercased()
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let media = DBMS.visualMedia
         let imageVariant = DBMS.imageVariant
         
@@ -1405,11 +1462,11 @@ public extension CRUD {
         
         findSlavesQuery = findSlavesQuery.filter(imageVariant.foreignKeys.galleryColumn == gallery)
         
-        let slaves = try dbConnection.prepare(findSlavesQuery).map { result in
+        let slaves = try dbConnection.readAll(findSlavesQuery).map { result in
             return result[imageVariant.slaveColumn]
         }
         
-        try dbConnection.run(
+        return try dbConnection.run(
             media.table.filter(
                 !slaves.contains(media.nameColumn) &&
                 media.foreignKeys.galleryColumn == gallery &&
@@ -1420,8 +1477,6 @@ public extension CRUD {
                 media.positionColumn > threshold)
             .update(media.positionColumn <- media.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     /// For all the first-level variants of `image` whose position isß in [`threshold + 1`..< `gallery.firstLevelImages.count`], this method decreases their position by one.
@@ -1439,6 +1494,12 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Int {
+        let gallery = gallery.lowercased()
+        let tool = tool.lowercased()
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let media = DBMS.visualMedia
         let imageVariant = DBMS.imageVariant
         
@@ -1453,11 +1514,11 @@ public extension CRUD {
                 imageVariant.foreignKeys.galleryColumn == gallery
             )
         
-        let slaves = try dbConnection.prepare(findSlavesQuery).map { result in
+        let slaves = try dbConnection.readAll(findSlavesQuery).map { result in
             return result[imageVariant.slaveColumn]
         }
         
-        try dbConnection.run(
+        return try dbConnection.run(
             media.table.filter(
                 slaves.contains(media.nameColumn) &&
                 media.foreignKeys.galleryColumn == gallery &&
@@ -1468,8 +1529,6 @@ public extension CRUD {
                 media.positionColumn > threshold)
             .update(media.positionColumn <- media.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     /// For all the visual medias in the specified (`tool`, `map`, `game`), their `tab` is set to `targetTab`.
@@ -1536,11 +1595,11 @@ public extension CRUD {
             
             guard validate(draftForMasterMedia.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             try draftForMasterMedia.forEach { mediaModelDraft in
                 guard let neededUpdates = mediaModelDraft as? SerializedVisualMediaModelWritableDraftUpdateBearer else {
-                    fatalError("Cannot fetch requested updates info from visual media model.")
+                    throw SQLQueryError.genericError(reason: "Cannot fetch requested updates info from visual media model.")
                 }
                 
                 if neededUpdates.didPositionUpdate() {
@@ -1620,7 +1679,7 @@ public extension CRUD {
             gallery: gallery,
             options: [.medias]
         )[.medias] as? [any SerializedVisualMediaModel]) else {
-            fatalError("Unable to fetch visual media models for gallery \(tool)/\(gallery))")
+            throw SQLQueryError.readError(reason: "Unable to fetch visual media models for gallery \(tool)/\(gallery))")
         }
         
         var draftForMasterMedia: [any SerializedVisualMediaModelWritableDraft] = masterImagesForThisGallery.map { media in
@@ -1635,11 +1694,11 @@ public extension CRUD {
             
             guard validate(draftForMasterMedia.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             try draftForMasterMedia.forEach { mediaModelDraft in
                 guard let neededUpdates = mediaModelDraft as? SerializedVisualMediaModelWritableDraftUpdateBearer else {
-                    fatalError("Cannot fetch requested updates info from visual media model.")
+                    throw SQLQueryError.genericError(reason: "Cannot fetch requested updates info from visual media model.")
                 }
                 
                 if neededUpdates.didPositionUpdate() {
@@ -1695,6 +1754,11 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Int {
+        let tool = tool.lowercased()
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let gallery = DBMS.gallery
         let slaves = DBMS.subgallery
         
@@ -1708,11 +1772,11 @@ public extension CRUD {
             )
         
         
-        let slavesQuery = try dbConnection.prepare(findSlavesQuery).map { result in
+        let slavesQuery = try dbConnection.readAll(findSlavesQuery).map { result in
             return result[slaves.slaveColumn]
         }
         
-        try dbConnection.run(
+        return try dbConnection.run(
             gallery.table.filter(
                 !slavesQuery.contains(gallery.nameColumn) &&
                 gallery.foreignKeys.toolColumn == tool &&
@@ -1722,8 +1786,6 @@ public extension CRUD {
                 gallery.positionColumn > threshold)
             .update(gallery.positionColumn <- gallery.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -1741,6 +1803,12 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Int {
+        let parent = parent.lowercased()
+        let tool = tool.lowercased()
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let gallery = DBMS.gallery
         let subgallery = DBMS.subgallery
         
@@ -1754,11 +1822,11 @@ public extension CRUD {
                 subgallery.foreignKeys.toolColumn == tool
             )
         
-        let slaves = try dbConnection.prepare(findSlavesQuery).map { result in
+        let slaves = try dbConnection.readAll(findSlavesQuery).map { result in
             return result[subgallery.slaveColumn]
         }
         
-        try dbConnection.run(
+        return try dbConnection.run(
             gallery.table.filter(
                 slaves.contains(gallery.nameColumn) &&
                 gallery.foreignKeys.toolColumn == tool &&
@@ -1768,8 +1836,6 @@ public extension CRUD {
                 gallery.positionColumn > threshold)
             .update(gallery.positionColumn <- gallery.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -1898,7 +1964,7 @@ public extension CRUD {
             tool: tool,
             options: [.galleries]
         )[.galleries] as? [SerializedGalleryModel] else {
-            fatalError("Attempted to read the first level of master galleries in \(tool) but failed.")
+            throw SQLQueryError.readError(reason: "Attempted to read the first level of master galleries in \(tool) but failed.")
         }
         
         if galleries.count > 0 {
@@ -1915,18 +1981,19 @@ public extension CRUD {
             
             let positions = updatedModels.map { updatedModel in
                 return updatedModel.getPosition()
-            }.countingSorted()
+            }.sorted()
             
-            assert(positions.count == galleries.count)
-            assert(positions[0] == 0)
-            assert(positions[positions.count - 1] == positions.count - 1)
+            // The new positions must span 0..<count with no duplicates.
+            guard positions == Array(0..<positions.count) else {
+                throw SQLQueryError.unsatisfiedConvention(reason: "The updated positions \(positions) don't span 0..<\(positions.count). Aborting.")
+            }
             
             try updatedModels.enumerated().forEach { i, updatedGalleryModel in
                 if updatedGalleryModel.getPosition() != galleries[i].getPosition() {
                     try Self.updateGalleryPosition(
                         for: dbConnection,
                         position: updatedGalleryModel.getPosition(),
-                        gallery: updatedGalleryModel.getName(),
+                        gallery: galleries[i].getName(),
                         tool: tool,
                         tab: tab,
                         map: map,
@@ -1943,7 +2010,7 @@ public extension CRUD {
     /// - `FK(tool, tab, map, game) REFERENCES TOOL(name, tab, map, game) ON DELETE CASCADE ON UPDATE CASCADE`
     ///
     /// - Note: An internal assumption is made that `produce` doesn't alter the order of the array.
-    internal func batchUpdatePositionsForImmediateSubgalleriesOfMaster(
+    internal static func batchUpdatePositionsForImmediateSubgalleriesOfMaster(
         for dbConnection: Connection,
         assetsImageName: String,
         master: String,
@@ -1955,14 +2022,14 @@ public extension CRUD {
     ) throws -> Void {
         guard let galleries = try Self.readFirstLevelOfSubgalleriesForGallery(
             for: dbConnection,
-            game: game,
-            map: map,
-            tab: tab,
-            tool: tool,
-            gallery: master,
+            game: game.lowercased(),
+            map: map.lowercased(),
+            tab: tab.lowercased(),
+            tool: tool.lowercased(),
+            gallery: master.lowercased(),
             options: [.galleries]
         )[.galleries] as? [SerializedGalleryModel] else {
-            fatalError("Attempted to read the first level of master galleries in \(tool) but failed.")
+            throw SQLQueryError.readError(reason: "Attempted to read the first level of master galleries in \(tool) but failed.")
         }
         
         if galleries.count > 0 {
@@ -1978,22 +2045,23 @@ public extension CRUD {
             
             let positions = updatedModels.map { updatedModel in
                 return updatedModel.getPosition()
-            }.countingSorted()
+            }.sorted()
             
-            assert(positions.count == galleries.count)
-            assert(positions[0] == 0)
-            assert(positions[positions.count - 1] == positions.count - 1)
+            // The new positions must span 0..<count with no duplicates.
+            guard positions == Array(0..<positions.count) else {
+                throw SQLQueryError.unsatisfiedConvention(reason: "The updated positions \(positions) don't span 0..<\(positions.count). Aborting.")
+            }
             
             try updatedModels.enumerated().forEach { i, updatedGalleryModel in
                 if updatedGalleryModel.getPosition() != galleries[i].getPosition() {
                     try Self.updateGalleryPosition(
                         for: dbConnection,
                         position: updatedGalleryModel.getPosition(),
-                        gallery: updatedGalleryModel.getName(),
-                        tool: tool,
-                        tab: tab,
-                        map: map,
-                        game: game
+                        gallery: galleries[i].getName(),
+                        tool: tool.lowercased(),
+                        tab: tab.lowercased(),
+                        map: map.lowercased(),
+                        game: game.lowercased()
                     )
                 }
             }
@@ -2058,7 +2126,7 @@ public extension CRUD {
 
                 guard validate(galleryDraft.map ({ draft in
                     return draft.getImmutableCopy()
-                })) else { fatalError("Unable to validate models. Aborting") }
+                })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
                 
                 try galleryDraft.forEach { galleryDraftModel in
                     if galleryDraftModel.didPositionUpdate() {
@@ -2099,7 +2167,7 @@ public extension CRUD {
                 }
             }
         } else {
-            fatalError("Unable to read first level galleries for tool \(tool)")
+            throw SQLQueryError.readError(reason: "Unable to read first level galleries for tool \(tool)")
         }
     }
     
@@ -2138,7 +2206,7 @@ public extension CRUD {
 
                 guard validate(galleryDraft.map ({ draft in
                     return draft.getImmutableCopy()
-                })) else { fatalError("Unable to validate models. Aborting") }
+                })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
                 
                 try galleryDraft.forEach { galleryDraftModel in
                     if galleryDraftModel.didPositionUpdate() {
@@ -2179,7 +2247,7 @@ public extension CRUD {
                 }
             }
         } else {
-            fatalError("Unable to read first level galleries for tool \(tool)")
+            throw SQLQueryError.readError(reason: "Unable to read first level galleries for tool \(tool)")
         }
     }
     
@@ -2288,14 +2356,14 @@ public extension CRUD {
     /// - `FK(tab, map, game) REFERENCES TAB(name, map, game) ON DELETE CASCADE ON UPDATE CASCADE`
     ///
     /// - Note: An internal assumption is made that `produce` doesn't alter the order of the array.
-    internal func  batchUpdatePositionsForTools(
+    internal static func batchUpdatePositionsForTools(
         for dbConnection: Connection,
         tab: String,
         map: String,
         game: String,
         produce: @escaping (inout [SerializedToolModel.WritableDraft]) -> Void
     ) throws -> Void {
-        let tools = try Self.readToolsForTab(for: dbConnection, game: game, map: map, tab: tab)
+        let tools = try Self.readToolsForTab(for: dbConnection, game: game.lowercased(), map: map.lowercased(), tab: tab.lowercased())
         
         var toolsDrafts = tools.map { tool in
             return tool.getMutableCopy()
@@ -2310,11 +2378,12 @@ public extension CRUD {
             
             let positions = updatedModels.map { updatedModel in
                 return updatedModel.getPosition()
-            }.countingSorted()
+            }.sorted()
             
-            assert(positions.count == toolsDrafts.count)
-            assert(positions[0] == 0)
-            assert(positions[positions.count - 1] == positions.count - 1)
+            // The new positions must span 0..<count with no duplicates.
+            guard positions == Array(0..<positions.count) else {
+                throw SQLQueryError.unsatisfiedConvention(reason: "The updated positions \(positions) don't span 0..<\(positions.count). Aborting.")
+            }
             
             try updatedModels.enumerated().forEach { i, updatedToolModel in
                 
@@ -2322,10 +2391,10 @@ public extension CRUD {
                     try Self.updateToolPosition(
                         for: dbConnection,
                         position: updatedToolModel.getPosition(),
-                        tool: updatedToolModel.getName(),
-                        game: game,
-                        map: map,
-                        tab: tab
+                        tool: tools[i].getName(),
+                        game: game.lowercased(),
+                        map: map.lowercased(),
+                        tab: tab.lowercased()
                     )
                 }
             }
@@ -2344,9 +2413,13 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Int {
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let tools = DBMS.tool
         
-        try dbConnection.run(
+        return try dbConnection.run(
             tools.table.filter(
                 tools.foreignKeys.tabColumn == tab &&
                 tools.foreignKeys.mapColumn == map &&
@@ -2354,8 +2427,6 @@ public extension CRUD {
                 tools.positionColumn > threshold)
             .update(tools.positionColumn <- tools.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     /// For all the tools in the specified tab whose position is [`threshold`..< `tab.tools.count`], this method increases their position by one.
@@ -2370,6 +2441,10 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Void {
+        let tab = tab.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let tools = DBMS.tool
         
         try dbConnection.run(
@@ -2407,14 +2482,21 @@ public extension CRUD {
     }
     
     
-    /// TODO:
-    /// - Since it's expensive, first check if the specified tool's tab is different from the target
-    /// - Batch update the tab for `Tool`, `Gallery`, `Has_Subgallery`, `Image`, `Image_Has_Variant`, `Outline`, `Bounding_Box`
-    /// - Update indices for tools of the former tab, if appropriate
-    /// - Update indices for tools of the new tab, if appropriate
-    /// - Update indices for the migrated tool.
+    /// Moves `tool` from the tab it's in to another tab of the same map. The galleries, medias and overlays of the tool
+    /// follow it, since they reference `TOOL.tab` with `ON UPDATE CASCADE`.
     ///
-    /// - Note: Expects that the new tab already exists on db.
+    /// - Parameter updatedPosition: With `.updateTargetIndices`, the position of the tool in the target tab (clamped to
+    ///   `0...count`, where `count` is the number of tools the target tab had); `nil` keeps the position it had in the source tab.
+    /// - Parameter sourceIndicesStrategy: `.updateSourceIndices` shifts back the tools that followed it in the source tab.
+    /// - Parameter targetIndicesStrategy: `.preserveTargetIndices` keeps the tool's position as is; `.updateTargetIndices`
+    ///   inserts it at `updatedPosition`, shifting the following tools; `.placeAtEnd` appends it after the target tab's tools.
+    /// - Parameter produce: Called with the tabs of the map in position order, the source tab included, until it returns
+    ///   `.keepCurrent`: that tab is the target. `.removeCurrent` discards the tab. If the target is the source tab, nothing changes.
+    ///
+    /// - Note: Does nothing (and never calls `produce`) if `tool` is not in exactly one tab of the map.
+    /// - Throws: `SQLQueryError.unsatisfiedConvention` if `produce` accepts no tab. Every change runs inside one savepoint:
+    ///   a thrown error leaves the database as it was. (The target tab can't already have a tool named `tool`: the tool
+    ///   would then be in two tabs, and nothing would move.)
     static func migrateToolToNewTab(
         for dbConnection: Connection,
         updatedPosition: Int? = nil,
@@ -2425,156 +2507,96 @@ public extension CRUD {
         targetIndicesStrategy: TabMigrationTargetPositionStrategy = .preserveTargetIndices,
         produce: @escaping (SerializedTabModel) -> OnTabConflictStrategy
     ) throws -> Void {
-        guard let previousTab = try? Self.readTabForTool(for: dbConnection, tool: tool, game: game, map: map) else {
+        let tool = tool.lowercased()
+        let map = map.lowercased()
+        let game = game.lowercased()
+        
+        // `readTabForTool` throws if the tool is in more than one tab.
+        guard let sourceTab = try? Self.readTabForTool(for: dbConnection, tool: tool, game: game, map: map) else {
             Self.logger.warning("Attempted to migrate tool to new tab but could not acquire info about previous tab.")
             return
         }
         
-        #if DEBUG
-        assert((try? Self.tabExists(for: dbConnection, tab: previousTab.getName(), map: map, game: game)) != nil)
-        #endif
+        let tabsOfThisMap = try Self.readTabsForMap(for: dbConnection, game: game, map: map)
         
-        guard (try? Self.toolExistsInDifferentTab(
-            for: dbConnection,
-            tool: tool,
-            tab: previousTab.getName(),
-            map: map,
-            game: game)) ?? false else {
-            Self.logger.warning("Attempted to migrate a tool to a new tab but that was not needed, skipping...")
+        guard let targetTab = tabsOfThisMap.first(where: { produce($0) == .keepCurrent }) else {
+            throw SQLQueryError.unsatisfiedConvention(reason: "Unable to find target tab. 0/\(tabsOfThisMap.count) tabs were accepted.")
+        }
+        
+        guard targetTab.getName() != sourceTab.getName() else {
+            Self.logger.info("Attempted to migrate \(tool) to the tab it's already in. Skipping.")
             return
         }
         
-        let toolModel = DBMS.tool
-        let tabModel = DBMS.tab
+        guard let positionInSourceTab = try Self.readToolPosition(
+            for: dbConnection,
+            tool: tool,
+            game: game,
+            map: map,
+            tab: sourceTab.getName()
+        ) else {
+            throw SQLQueryError.readError(reason: "Could not read position of \(tool) in \(sourceTab.getName()).")
+        }
         
-        // Collect the names of the tabs that contain a tool with this name, then load the actual TAB rows.
-        // Building a `SerializedTabModel` straight from a TOOL row would crash: TOOL has no `rating` column.
-        let findTabNamesForThisToolQuery = toolModel.table.select(toolModel.foreignKeys.tabColumn).filter(
-            toolModel.nameColumn == tool &&
-            toolModel.foreignKeys.mapColumn == map &&
-            toolModel.foreignKeys.gameColumn == game
+        let toolsCountInTargetTab = try Self.countToolsForTab(
+            for: dbConnection,
+            game: game,
+            map: map,
+            tab: targetTab.getName()
         )
         
-        let tabNamesForThisTool = try dbConnection.prepare(findTabNamesForThisToolQuery).map { toolRow in
-            return toolRow[toolModel.foreignKeys.tabColumn]
-        }
-        
-        let findAllTabsForThisToolQuery = tabModel.table.filter(
-            tabNamesForThisTool.contains(tabModel.nameColumn) &&
-            tabModel.foreignKeys.mapColumn == map &&
-            tabModel.foreignKeys.gameColumn == game
-        ).order(tabModel.positionColumn)
-        
-        let allTabsForThisTool = try dbConnection.prepare(findAllTabsForThisToolQuery).map { tabRow in
-            return SerializedTabModel(tabRow)
-        }
-        
-        guard allTabsForThisTool.count > 0 else { return }
-        
-        var targetTab: SerializedTabModel? = nil
-        for tab in allTabsForThisTool {
-            if produce(tab) == .keepCurrent {
-                targetTab = tab
-                break
-            }
-        }
-        
-        if let target = targetTab {
-            guard target != previousTab else { return }
-            
+        try dbConnection.savepoint("migrateToolToNewTab") {
             if sourceIndicesStrategy == .updateSourceIndices {
-                if let positionOfTool = try Self.readToolPosition(for: dbConnection, tool: tool, game: game, map: map, tab: previousTab.getName()) {
-                    try Self.decrementPositionsForToolsOfTab(
-                        for: dbConnection,
-                        tab: previousTab.getName(),
-                        map: map,
-                        game: game,
-                        threshold: positionOfTool
-                    )
-                } else {
-                    fatalError("Could not read position of the tool in the source tab to decrement indices.")
-                }
+                try Self.decrementPositionsForToolsOfTab(
+                    for: dbConnection,
+                    tab: sourceTab.getName(),
+                    map: map,
+                    game: game,
+                    threshold: positionInSourceTab
+                )
+            }
+            
+            // Make room in the target tab before the tool gets there, so that the shift doesn't move it too.
+            var positionInTargetTab: Int? = nil
+            
+            switch targetIndicesStrategy {
+            case .preserveTargetIndices:
+                break
+                
+            case .updateTargetIndices:
+                let position = min(max(updatedPosition ?? positionInSourceTab, 0), toolsCountInTargetTab)
+                try Self.incrementPositionsForToolsOfTab(
+                    for: dbConnection,
+                    tab: targetTab.getName(),
+                    map: map,
+                    game: game,
+                    threshold: position
+                )
+                positionInTargetTab = position
+                
+            case .placeAtEnd:
+                positionInTargetTab = toolsCountInTargetTab
             }
             
             try Self.updateTabForTool(
                 for: dbConnection,
-                newTab: target.getName(),
+                newTab: targetTab.getName(),
                 tool: tool,
-                tab: previousTab.getName(),
+                tab: sourceTab.getName(),
                 map: map,
                 game: game
             )
             
-            if targetIndicesStrategy == .updateTargetIndices {
-                if let updatedPosition = updatedPosition {
-                    try Self.updateToolPosition(
-                        for: dbConnection,
-                        position: updatedPosition,
-                        tool: tool,
-                        game: game,
-                        map: map,
-                        tab: target.getName()
-                    )
-                    
-                    try Self.incrementPositionsForToolsOfTab(
-                        for: dbConnection,
-                        tab: target.getName(),
-                        map: map,
-                        game: game,
-                        threshold: updatedPosition)
-                } else {
-                    if let positionOfTool = try Self.readToolPosition(for: dbConnection, tool: tool, game: game, map: map, tab: previousTab.getName()) {
-                        try Self.updateToolPosition(
-                            for: dbConnection,
-                            position: positionOfTool,
-                            tool: tool,
-                            game: game,
-                            map: map,
-                            tab: target.getName()
-                        )
-                        
-                        try Self.incrementPositionsForToolsOfTab(
-                            for: dbConnection,
-                            tab: target.getName(),
-                            map: map,
-                            game: game,
-                            threshold: positionOfTool)
-                    } else {
-                        fatalError("Did not specify an updated position, and could not read position of the tool in the source tab to decrement indices.")
-                    }
-                }
-            } else {
-                if targetIndicesStrategy == .placeAtEnd {
-                    if let numberOfTools = try? Self.countToolsForTab(
-                        for: dbConnection,
-                        game: game,
-                        map: map,
-                        tab: target.getName()
-                    ) {
-                        // NB: After moving tool to new tab, there are `numberOfTool + 1` tools in `targetTab`, spanning 0...numberOfTools. Therefore the new position will be numberOfTools
-                        try Self.updateToolPosition(
-                            for: dbConnection,
-                            position: numberOfTools,
-                            tool: tool,
-                            game: game,
-                            map: map,
-                            tab: target.getName()
-                        )
-                    } else {
-                        fatalError("Unable to count number of tools for tab \(target.getName())")
-                    }
-                }
+            if let positionInTargetTab = positionInTargetTab {
+                try Self.updateToolPosition(
+                    for: dbConnection,
+                    position: positionInTargetTab,
+                    tool: tool,
+                    game: game,
+                    map: map,
+                    tab: targetTab.getName()
+                )
             }
-            /*To be fair, galleries for a tool reference `Tool.tab` and therefore updating such column cascade updates all of that's under that tool/**/
-            try Self.updateTabForAllGalleriesInTool(
-                for: dbConnection,
-                targetTab: target.getName(),
-                tool: tool,
-                map: map,
-                game: game
-            )*/
-        } else {
-            fatalError("Unable to find target tab. 0/\(allTabsForThisTool.count) tabs were accepted.")
         }
     }
     
@@ -2603,7 +2625,7 @@ public extension CRUD {
             
             guard validate(toolsDrafts.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             try toolsDrafts.forEach { toolDraftModel in
                 if toolDraftModel.didPositionChange() {
@@ -2679,17 +2701,18 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Int {
+        let map = map.lowercased()
+        let game = game.lowercased()
+
         let tabs = DBMS.tab
         
-        try dbConnection.run(
+        return try dbConnection.run(
             tabs.table.filter(
                 tabs.foreignKeys.mapColumn == map &&
                 tabs.foreignKeys.gameColumn == game &&
                 tabs.positionColumn > threshold)
             .update(tabs.positionColumn <- tabs.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     /// - `TAB(name, position, iconName, map, game)`
@@ -2784,7 +2807,7 @@ public extension CRUD {
             
             guard validate(tabsDrafts.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             try tabsDrafts.forEach { tabModelDraft in
                 if tabModelDraft.didPositionChange() {
@@ -2859,7 +2882,7 @@ public extension CRUD {
             options: [.maps],
             limitToFirstLevelMasters: true
         )[.maps] as? [SerializedMapModel]) else {
-            fatalError("Unable to load maps for game \(game). Aborting")
+            throw SQLQueryError.readError(reason: "Unable to load maps for game \(game). Aborting")
         }
         
         var mapsDrafts = mapsForThisGame.map { gameModel in
@@ -2873,7 +2896,7 @@ public extension CRUD {
             
             guard validate(mapsDrafts.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             
             try mapsDrafts.forEach { mapModelDraft in
@@ -2906,7 +2929,7 @@ public extension CRUD {
             game: game,
             options: [.maps]
         )[.maps] as? [SerializedMapModel]) else {
-            fatalError("Unable to load maps for game \(game). Aborting")
+            throw SQLQueryError.readError(reason: "Unable to load maps for game \(game). Aborting")
         }
         
         var mapsDrafts = mapsForThisGame.map { mapsModel in
@@ -2920,7 +2943,7 @@ public extension CRUD {
             
             guard validate(mapsDrafts.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             
             try mapsDrafts.forEach { mapModelDraft in
@@ -2948,6 +2971,8 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Int {
+        let game = game.lowercased()
+
         let maps = DBMS.map
         let submaps = DBMS.hasSubmap
         
@@ -2955,19 +2980,17 @@ public extension CRUD {
             submaps.foreignKeys.gameColumn == game
         )
         
-        let slaves = try dbConnection.prepare(findSlavesQuery).map { mapRow in
-            return mapRow[maps.nameColumn]
+        let slaves = try dbConnection.readAll(findSlavesQuery).map { mapRow in
+            return mapRow[submaps.slaveColumn]
         }
         
-        try dbConnection.run(
+        return try dbConnection.run(
             maps.table.filter(
                 !slaves.contains(maps.nameColumn) &&
                 maps.foreignKeys.gameColumn == game &&
                 maps.positionColumn > threshold)
             .update(maps.positionColumn <- maps.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -2982,6 +3005,9 @@ public extension CRUD {
         game: String,
         threshold: Int = 0
     ) throws -> Int {
+        let master = master.lowercased()
+        let game = game.lowercased()
+
         let maps = DBMS.map
         let submaps = DBMS.hasSubmap
         
@@ -2990,40 +3016,38 @@ public extension CRUD {
             submaps.foreignKeys.gameColumn == game
         )
         
-        let slaves = try dbConnection.prepare(findSlavesQuery).map { mapRow in
-            return mapRow[maps.nameColumn]
+        let slaves = try dbConnection.readAll(findSlavesQuery).map { mapRow in
+            return mapRow[submaps.slaveColumn]
         }
         
-        try dbConnection.run(
+        return try dbConnection.run(
             maps.table.filter(
                 slaves.contains(maps.nameColumn) &&
                 maps.foreignKeys.gameColumn == game &&
                 maps.positionColumn > threshold)
             .update(maps.positionColumn <- maps.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     // MARK: - GAME
-    /// For all the tools in the specified games whose position is [`threshold + 1`..< `games.count`], this method decreases their position by one.
+    /// For all the games of `studio` whose position is [`threshold + 1`..< `studio.games.count`], this method decreases their position by one.
     ///
     /// - `GAME(name, position, assetsImageName, studio)`
     /// - `PK(name)`
     /// - `FK(studio) REFERENCES STUDIO(name) ON DELETE CASCADE ON UPDATE CASCADE`
     @discardableResult internal static func decrementPositionsForGames(
         for dbConnection: Connection,
+        studio: String,
         threshold: Int = 0
     ) throws -> Int {
         let gameTable = DBMS.game
         
-        try dbConnection.run(
+        return try dbConnection.run(
             gameTable.table.filter(
+                gameTable.foreignKeys.studioColumn == studio.lowercased() &&
                 gameTable.positionColumn > threshold)
             .update(gameTable.positionColumn <- gameTable.positionColumn - 1)
         )
-        
-        return dbConnection.changes
     }
     
     /// - `GAME(name, position, assetsImageName, studio)`
@@ -3038,14 +3062,12 @@ public extension CRUD {
         assert(newPosition >= 0)
         let gameTable = DBMS.game
         
-        try dbConnection.run(
+        return try dbConnection.run(
             gameTable.table.filter(
                 gameTable.nameColumn == game.lowercased()
             )
             .update(gameTable.positionColumn <- newPosition)
         )
-        
-        return dbConnection.changes
     }
     
     
@@ -3061,7 +3083,7 @@ public extension CRUD {
             for: dbConnection,
             options: [.games]
         )[.games] as? [SerializedGameModel]) else {
-            fatalError("Unable to load all games. Aborting")
+            throw SQLQueryError.readError(reason: "Unable to load all games. Aborting")
         }
         
         var gamesDrafts = allGames.map ({ gameModel in
@@ -3077,18 +3099,16 @@ public extension CRUD {
             
             guard validate(gamesDrafts.map ({ draft in
                 return draft.getImmutableCopy()
-            })) else { fatalError("Unable to validate models. Aborting") }
+            })) else { throw SQLQueryError.unsatisfiedConvention(reason: "Unable to validate models. Aborting") }
             
             
             try gamesDrafts.forEach { gameModelDraft in
                 if gameModelDraft.didPositionChange() {
-                    try Self.updateGamePosition(
+                    changedGamesCount += try Self.updateGamePosition(
                         for: dbConnection,
                         newPosition: gameModelDraft.getPosition(),
                         game: gameModelDraft.getName()
                     )
-                    
-                    changedGamesCount += dbConnection.changes
                 }
             }
         }

@@ -17,7 +17,8 @@ let package = Package(
     dependencies: [
             // Dependencies declare other packages that this package depends on.
             .package(
-                url: "https://github.com/stephencelis/SQLite.swift.git", branch: "master"
+                url: "https://github.com/NiccoloBargioni/ZTronSQLiteSwift.git",
+                revision: "7823129374ba7305b910503ad40d9c371f9644e5"
             )
         ],
     targets: [
@@ -26,7 +27,7 @@ let package = Package(
         .target(
             name: "ZTronDataModel",
             dependencies: [
-                .product(name: "SQLite", package: "SQLite.swift")
+                .product(name: "SQLite", package: "ZTronSQLiteSwift")
             ],
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency=complete")
@@ -34,7 +35,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZTronDataModelTests",
-            dependencies: ["ZTronDataModel", .product(name: "SQLite", package: "SQLite.swift")],
+            dependencies: ["ZTronDataModel", .product(name: "SQLite", package: "ZTronSQLiteSwift")],
             resources: [
                 .copy("../Dump/ztron_dump.sqlite3")
             ],

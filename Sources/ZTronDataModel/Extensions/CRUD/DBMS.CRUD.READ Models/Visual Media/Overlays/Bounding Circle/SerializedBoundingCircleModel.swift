@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 public final class SerializedBoundingCircleModel: ReadImageOptional {
@@ -15,10 +14,10 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
     private let map: String
     private let game: String
     
-    convenience internal init(_ fromRow: Row) {
+    convenience internal init(_ fromRow: Row) throws {
         let boundingCircle = DBMS.boundingCircle
         
-        self.init(
+        try self.init(
             colorHex: fromRow[boundingCircle.colorHexColumn],
             isActive: fromRow[boundingCircle.isActiveColumn],
             opacity: fromRow[boundingCircle.opacityColumn],
@@ -34,7 +33,8 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
         )
     }
     
-    internal init(
+    /// - Throws: `SQLQueryError.readError` when only one of `normalizedCenterX` and `normalizedCenterY` is `nil`.
+    convenience internal init(
         colorHex: String,
         isActive: Bool,
         opacity: Double,
@@ -47,25 +47,52 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
         tab: String,
         map: String,
         game: String
+    ) throws {
+        let normalizedCenter: CGPoint?
+
+        switch (normalizedCenterX, normalizedCenterY) {
+        case let (cx?, cy?):
+            normalizedCenter = CGPoint(x: cx, y: cy)
+        case (nil, nil):
+            normalizedCenter = nil
+        default:
+            throw SQLQueryError.readError(reason: "cx and cy must be either both nil or both not nil for image \(image)")
+        }
+
+        self.init(
+            colorHex: colorHex,
+            isActive: isActive,
+            opacity: opacity,
+            idleDiameter: idleDiameter,
+            normalizedCenter: normalizedCenter,
+            image: image,
+            gallery: gallery,
+            tool: tool,
+            tab: tab,
+            map: map,
+            game: game
+        )
+    }
+
+
+    internal init(
+        colorHex: String,
+        isActive: Bool,
+        opacity: Double,
+        idleDiameter: Double?,
+        normalizedCenter: CGPoint?,
+        image: String,
+        gallery: String,
+        tool: String,
+        tab: String,
+        map: String,
+        game: String
     ) {
         self.colorHex = colorHex
         self._isActive = isActive
         self.opacity = opacity
         self.idleDiameter = idleDiameter
-        
-        let cx = normalizedCenterX
-        let cy = normalizedCenterY
-        
-        if cx == nil && cy != nil || cx != nil && cy == nil {
-            fatalError("cx and cy must be either both nil or both not nil for image \(image)")
-        }
-        
-        if let cx = cx, let cy = cy {
-            self.normalizedCenter = CGPoint(x: cx, y: cy)
-        } else {
-            self.normalizedCenter = nil
-        }
-        
+        self.normalizedCenter = normalizedCenter
         self.image = image
         self.gallery = gallery
         self.tool = tool
@@ -139,7 +166,7 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
         private var opacity: Double
         private var idleDiameter: Double?
         private var normalizedCenter: CGPoint?
-        weak private var owner: SerializedBoundingCircleModel?
+        private let owner: SerializedBoundingCircleModel
         
         private var didColorHexUpdate: Bool = false
         private var didIsActiveUpdate: Bool = false
@@ -172,10 +199,7 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
         }
         
         public final func getPreviousColorHex() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `colorHex`.")
-            }
-            return owner.colorHex
+            return self.owner.colorHex
         }
         
         public final func getColorHex() -> String {
@@ -195,10 +219,7 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
         }
         
         public final func getPreviousIsActive() -> Bool {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `isActive`.")
-            }
-            return owner._isActive
+            return self.owner._isActive
         }
 
         public final func isActive() -> Bool {
@@ -220,10 +241,7 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
         }
         
         public final func getPreviousOpacity() -> Double {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `opacity`.")
-            }
-            return owner.opacity
+            return self.owner.opacity
         }
         
         public final func getOpacity() -> Double {
@@ -250,10 +268,7 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
         }
 
         public final func getPreviousIdleDiameter() -> Double? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `idle diameter`.")
-            }
-            return owner.idleDiameter
+            return self.owner.idleDiameter
         }
         
         @discardableResult public final func withNormalizedCenter(_ center: CGPoint?) -> Self {
@@ -279,67 +294,43 @@ public final class SerializedBoundingCircleModel: ReadImageOptional {
         
         
         public final func getPreviousNormalizedCenter() -> CGPoint? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `normalized center`.")
-            }
-            return owner.normalizedCenter
+            return self.owner.normalizedCenter
         }
 
         
         public final func getImage() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `image`.")
-            }
-            return owner.image
+            return self.owner.image
         }
         
         public final func getGallery() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `gallery`.")
-            }
-            return owner.gallery
+            return self.owner.gallery
         }
         
         public final func getTool() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tool`.")
-            }
-            return owner.tool
+            return self.owner.tool
         }
         
         public final func getTab() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tab`.")
-            }
-            return owner.tab
+            return self.owner.tab
         }
         
         public final func getMap() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `map`.")
-            }
-            return owner.map
+            return self.owner.map
         }
         
         public final func getGame() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `game`.")
-            }
-            return owner.game
+            return self.owner.game
         }
         
         internal final func getImmutableCopy() -> SerializedBoundingCircleModel {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before committing draft.")
-            }
+            let owner = self.owner
             
             return .init(
                 colorHex: self.colorHex,
                 isActive: self._isActive,
                 opacity: self.opacity,
                 idleDiameter: self.idleDiameter,
-                normalizedCenterX: self.normalizedCenter?.x,
-                normalizedCenterY: self.normalizedCenter?.y,
+                normalizedCenter: self.normalizedCenter,
                 image: owner.image,
                 gallery: owner.gallery,
                 tool: owner.tool,

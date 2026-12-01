@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 /// - `OUTLINE(resourceName, colorHex, isActive, opacity, boundingBoxOriginX, boundingBoxOriginY,boundingBoxWidth, boundingBoxHeight, image, gallery, tool, tab, map, game)`
@@ -54,54 +53,65 @@ public final class Outline: DBTableCreator {
     }
     
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
-        let imageModel = DomainModel.visualMedia
-        
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.resourceNameColumn.template) TEXT NOT NULL,
-                    \(self.colorHexColumn.template) TEXT NOT NULL,
-                    \(self.isActiveColumn.template) INTEGER NOT NULL,
-                    \(self.opacityColumn.template) REAL NOT NULL CHECK(\(self.opacityColumn.template) BETWEEN 0 AND 1),
-                    \(self.boundingBoxOriginXColumn.template) REAL NOT NULL CHECK(\(self.boundingBoxOriginXColumn.template) BETWEEN 0 AND 1),
-                    \(self.boundingBoxOriginYColumn.template) REAL NOT NULL CHECK(\(self.boundingBoxOriginYColumn.template) BETWEEN 0 AND 1),
-                    \(self.boundingBoxWidthColumn.template) REAL NOT NULL CHECK(\(self.boundingBoxWidthColumn.template) BETWEEN 0 AND 1),
-                    \(self.boundingBoxHeightColumn.template) REAL NOT NULL CHECK(\(self.boundingBoxWidthColumn.template) BETWEEN 0 AND 1),
-                    \(self.foreignKeys.imageColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.galleryColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.tabColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.toolColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.mapColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.gameColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (
-                        \(self.foreignKeys.imageColumn.template),
-                        \(self.foreignKeys.galleryColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ),
-                    FOREIGN KEY (
-                        \(self.foreignKeys.imageColumn.template),
-                        \(self.foreignKeys.galleryColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ) REFERENCES \(imageModel.tableName)(
-                        \(imageModel.nameColumn.template),
-                        \(imageModel.foreignKeys.galleryColumn.template),
-                        \(imageModel.foreignKeys.tabColumn.template),
-                        \(imageModel.foreignKeys.toolColumn.template),
-                        \(imageModel.foreignKeys.mapColumn.template),
-                        \(imageModel.foreignKeys.gameColumn.template)
-                    ) ON DELETE CASCADE ON UPDATE CASCADE
-                )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+    func makeTable(for dbConnection: Connection) throws {
+        try dbConnection.run(self.createTableStatement(for: self.table, ifNotExists: true))
         try self.forbidOutlineOnVideo(for: dbConnection)
+    }
+
+
+    /// The `CREATE TABLE` statement of `OUTLINE`, for a table named like `table`. `SchemaMigrator` uses it to rebuild
+    /// the table under a temporary name.
+    ///
+    /// - Note: Databases created before schema version 1 have a `boundingBoxHeight` CHECK that tests `boundingBoxWidth`.
+    /// `SchemaMigrator` rebuilds the table with this definition.
+    internal func createTableStatement(for table: SQLite.Table, ifNotExists: Bool) -> String {
+        let imageModel = DomainModel.visualMedia
+
+        return table.create(ifNotExists: ifNotExists) { t in
+            t.column(self.resourceNameColumn)
+            t.column(self.colorHexColumn)
+            t.column(self.isActiveColumn)
+            t.column(self.opacityColumn, check: (0.0...1.0) ~= self.opacityColumn)
+            t.column(self.boundingBoxOriginXColumn, check: (0.0...1.0) ~= self.boundingBoxOriginXColumn)
+            t.column(self.boundingBoxOriginYColumn, check: (0.0...1.0) ~= self.boundingBoxOriginYColumn)
+            t.column(self.boundingBoxWidthColumn, check: (0.0...1.0) ~= self.boundingBoxWidthColumn)
+            t.column(self.boundingBoxHeightColumn, check: (0.0...1.0) ~= self.boundingBoxHeightColumn)
+            t.column(self.foreignKeys.imageColumn)
+            t.column(self.foreignKeys.galleryColumn)
+            t.column(self.foreignKeys.tabColumn)
+            t.column(self.foreignKeys.toolColumn)
+            t.column(self.foreignKeys.mapColumn)
+            t.column(self.foreignKeys.gameColumn)
+            t.primaryKey([
+                self.foreignKeys.imageColumn,
+                self.foreignKeys.galleryColumn,
+                self.foreignKeys.tabColumn,
+                self.foreignKeys.toolColumn,
+                self.foreignKeys.mapColumn,
+                self.foreignKeys.gameColumn
+            ])
+            t.foreignKey(
+                [
+                    self.foreignKeys.imageColumn,
+                    self.foreignKeys.galleryColumn,
+                    self.foreignKeys.tabColumn,
+                    self.foreignKeys.toolColumn,
+                    self.foreignKeys.mapColumn,
+                    self.foreignKeys.gameColumn
+                ],
+                references: imageModel.table,
+                [
+                    imageModel.nameColumn,
+                    imageModel.foreignKeys.galleryColumn,
+                    imageModel.foreignKeys.tabColumn,
+                    imageModel.foreignKeys.toolColumn,
+                    imageModel.foreignKeys.mapColumn,
+                    imageModel.foreignKeys.gameColumn
+                ],
+                update: .cascade,
+                delete: .cascade
+            )
+        }
     }
     
     final class ForeignKeys: Sendable {

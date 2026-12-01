@@ -1,32 +1,33 @@
 import Foundation
+@preconcurrency import SQLite
 
 extension BoundingCircle {
-    func makeNotNullTrigger(for dbConnection: OpaquePointer) throws {
+    /// `bounding_circle_not_null_constraint`: before an insert on `BOUNDING_CIRCLE`, the normalized center coordinates
+    /// must either be all `NULL`, or all `NOT NULL` and in `[0, 1]`.
+    func makeNotNullTrigger(for dbConnection: Connection) throws {
         let boundingCircleModel = DomainModel.boundingCircle
+        let centerX = NEW[boundingCircleModel.normalizedCenterXColumn]
+        let centerY = NEW[boundingCircleModel.normalizedCenterYColumn]
 
-        let createTriggerQuery = """
-            CREATE TRIGGER IF NOT EXISTS bounding_circle_not_null_constraint
-            BEFORE INSERT ON \(boundingCircleModel.tableName)
-            FOR EACH ROW
-            BEGIN
-                SELECT CASE
-                    WHEN NOT (
-                        (
-                            NEW.\(boundingCircleModel.normalizedCenterXColumn.template) IS NULL AND
-                            NEW.\(boundingCircleModel.normalizedCenterYColumn.template) IS NULL
-                        ) OR (
-                            NEW.\(boundingCircleModel.normalizedCenterXColumn.template) IS NOT NULL AND
-                            NEW.\(boundingCircleModel.normalizedCenterYColumn.template) IS NOT NULL AND
-                            NEW.\(boundingCircleModel.normalizedCenterXColumn.template) BETWEEN 0 AND 1 AND
-                            NEW.\(boundingCircleModel.normalizedCenterYColumn.template) BETWEEN 0 AND 1
-                        )
-                    )
-                    THEN
-                        RAISE(ABORT, '\(boundingCircleModel.normalizedCenterXColumn.template) and \(boundingCircleModel.normalizedCenterYColumn.template) must either be all NULL or all NOT NULL when inserting on table \(boundingCircleModel.tableName)')
-                END;
-            END;
-        """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: createTriggerQuery)
+        let allNull = centerX == nil && centerY == nil
+        let allNotNull = centerX != nil && centerY != nil
+        let allInRange = (0.0...1.0) ~= centerX && (0.0...1.0) ~= centerY
+
+        let createTriggerQuery = boundingCircleModel.table.createTrigger(
+            "bounding_circle_not_null_constraint",
+            ifNotExists: true,
+            .before,
+            .insert
+        ) {
+            caseWhen(
+                !(allNull || (allNotNull && allInRange)),
+                then: raise(
+                    .abort,
+                    "\(boundingCircleModel.normalizedCenterXColumn.template) and \(boundingCircleModel.normalizedCenterYColumn.template) must either be all NULL or all NOT NULL when inserting on table \(boundingCircleModel.tableName)"
+                )
+            ).end
+        }
+
+        try dbConnection.run(createTriggerQuery)
     }
 }

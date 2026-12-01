@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 
@@ -34,28 +33,31 @@ public final class HasSubmapTable: DBTableCreator {
         self.foreignKeys = Map.ForeignKeys()
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.masterColumn.template) TEXT NOT NULL,
-                    \(self.slaveColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.gameColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (
-                        \(self.slaveColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ),
-                    FOREIGN KEY (
-                        \(self.slaveColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ) REFERENCES \(DomainModel.map.tableName)(
-                        \(DomainModel.map.nameColumn.template),
-                        \(DomainModel.map.foreignKeys.gameColumn.template)
-                    ) ON DELETE CASCADE ON UPDATE CASCADE
+    func makeTable(for dbConnection: Connection) throws {
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.masterColumn)
+                t.column(self.slaveColumn)
+                t.column(self.foreignKeys.gameColumn)
+                t.primaryKey([
+                    self.slaveColumn,
+                    self.foreignKeys.gameColumn
+                ])
+                t.foreignKey(
+                    [
+                        self.slaveColumn,
+                        self.foreignKeys.gameColumn
+                    ],
+                    references: DomainModel.map.table,
+                    [
+                        DomainModel.map.nameColumn,
+                        DomainModel.map.foreignKeys.gameColumn
+                    ],
+                    update: .cascade,
+                    delete: .cascade
                 )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+            }
+        )
     }
 }
 

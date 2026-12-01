@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 /// - `STUDIO(name, position, assetsImageName)`
@@ -33,17 +32,14 @@ public final class Studio: DBTableCreator {
         self.positionColumn = SQLite.Expression<Int>("position")
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.nameColumn.template) TEXT NOT NULL,
-                    \(self.positionColumn.template) INT NOT NULL CHECK(\(self.positionColumn.template)>=0),
-                    PRIMARY KEY (\(self.nameColumn.template))
-                )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+    func makeTable(for dbConnection: Connection) throws {
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.nameColumn)
+                t.column(self.positionColumn, check: self.positionColumn >= 0)
+                t.primaryKey(self.nameColumn)
+            }
+        )
     }
     
 }

@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 public final class SerializedSearchTokenModel: ReadGalleryOptional {

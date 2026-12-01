@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 /// - `IMAGE_VARIANT(master, slave, variant, bottomBarIcon, boundingFrameOriginX, boundingFrameOriginY, boundingFrameWidth, boundingFrameHeight, gallery, tool, tab, map, game)`
@@ -63,53 +62,56 @@ public final class ImageVariant: DBTableCreator {
         self.foreignKeys = ImageVariant.ForeignKeys()
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
+    func makeTable(for dbConnection: Connection) throws {
         let imageModel = DomainModel.visualMedia
         
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.masterColumn.template) TEXT NOT NULL,
-                    \(self.slaveColumn.template) TEXT NOT NULL,
-                    \(self.variantColumn.template) TEXT NOT NULL,
-                    \(self.bottomBarIconColumn.template) TEXT NOT NULL,
-                    \(self.goBackBottomBarIconColumn.template) TEXT,
-                    \(self.boundingFrameOriginXColumn.template) REAL,
-                    \(self.boundingFrameOriginYColumn.template) REAL,
-                    \(self.boundingFrameWidthColumn.template) REAL,
-                    \(self.boundingFrameHeightColumn.template) REAL,
-                    \(self.foreignKeys.galleryColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.tabColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.toolColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.mapColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.gameColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (
-                        \(self.slaveColumn.template),
-                        \(self.foreignKeys.galleryColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ),
-                    FOREIGN KEY (
-                        \(self.slaveColumn.template),
-                        \(self.foreignKeys.galleryColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ) REFERENCES \(imageModel.tableName)(
-                        \(imageModel.nameColumn.template),
-                        \(imageModel.foreignKeys.galleryColumn.template),
-                        \(imageModel.foreignKeys.toolColumn.template),
-                        \(imageModel.foreignKeys.tabColumn.template),
-                        \(imageModel.foreignKeys.mapColumn.template),
-                        \(imageModel.foreignKeys.gameColumn.template)
-                    ) ON DELETE CASCADE ON UPDATE CASCADE
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.masterColumn)
+                t.column(self.slaveColumn)
+                t.column(self.variantColumn)
+                t.column(self.bottomBarIconColumn)
+                t.column(self.goBackBottomBarIconColumn)
+                t.column(self.boundingFrameOriginXColumn)
+                t.column(self.boundingFrameOriginYColumn)
+                t.column(self.boundingFrameWidthColumn)
+                t.column(self.boundingFrameHeightColumn)
+                t.column(self.foreignKeys.galleryColumn)
+                t.column(self.foreignKeys.tabColumn)
+                t.column(self.foreignKeys.toolColumn)
+                t.column(self.foreignKeys.mapColumn)
+                t.column(self.foreignKeys.gameColumn)
+                t.primaryKey([
+                    self.slaveColumn,
+                    self.foreignKeys.galleryColumn,
+                    self.foreignKeys.toolColumn,
+                    self.foreignKeys.tabColumn,
+                    self.foreignKeys.mapColumn,
+                    self.foreignKeys.gameColumn
+                ])
+                t.foreignKey(
+                    [
+                        self.slaveColumn,
+                        self.foreignKeys.galleryColumn,
+                        self.foreignKeys.toolColumn,
+                        self.foreignKeys.tabColumn,
+                        self.foreignKeys.mapColumn,
+                        self.foreignKeys.gameColumn
+                    ],
+                    references: imageModel.table,
+                    [
+                        imageModel.nameColumn,
+                        imageModel.foreignKeys.galleryColumn,
+                        imageModel.foreignKeys.toolColumn,
+                        imageModel.foreignKeys.tabColumn,
+                        imageModel.foreignKeys.mapColumn,
+                        imageModel.foreignKeys.gameColumn
+                    ],
+                    update: .cascade,
+                    delete: .cascade
                 )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+            }
+        )
         try self.makeMasterReferentialIntegrityConstraintTrigger(for: dbConnection)
         try self.makeBoundingFrameNullityCheckTrigger(for: dbConnection)
     }

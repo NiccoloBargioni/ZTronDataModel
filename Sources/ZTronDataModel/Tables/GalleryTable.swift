@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 /// - `GALLERY(name, position, assetsImageName, tool, tab, map, game)`
@@ -35,6 +34,7 @@ import SQLite3
 ///         In other words, it removes from the database all the subhierarchy with root in the deleted gallery.
 ///
 ///         Requires to open a connection with `PRAGMA recursive_triggers = 1`.
+///     - `cascade_master_rename_from_gallery`: When the name of a gallery changes, the `HAS_SUBGALLERY` rows that name it as their master follow it.
 ///
 ///         Requires further testing.
 ///
@@ -58,41 +58,44 @@ public final class Gallery: DBTableCreator {
         self.assetsImageNameColumn = SQLite.Expression<String?>("assetsImageName")
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
+    func makeTable(for dbConnection: Connection) throws {
         let toolModel = DomainModel.tool
         
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.nameColumn.template) TEXT NOT NULL,
-                    \(self.positionColumn.template) INT NOT NULL CHECK(\(self.positionColumn.template) >= 0),
-                    \(self.assetsImageNameColumn.template) TEXT,
-                    \(self.foreignKeys.gameColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.mapColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.tabColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.toolColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (
-                        \(self.nameColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ),
-                    FOREIGN KEY (
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ) REFERENCES \(toolModel.tableName)(
-                        \(toolModel.nameColumn.template),
-                        \(toolModel.foreignKeys.tabColumn.template),
-                        \(toolModel.foreignKeys.mapColumn.template),
-                        \(toolModel.foreignKeys.gameColumn.template)
-                    ) ON DELETE CASCADE ON UPDATE CASCADE
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.nameColumn)
+                t.column(self.positionColumn, check: self.positionColumn >= 0)
+                t.column(self.assetsImageNameColumn)
+                t.column(self.foreignKeys.gameColumn)
+                t.column(self.foreignKeys.mapColumn)
+                t.column(self.foreignKeys.tabColumn)
+                t.column(self.foreignKeys.toolColumn)
+                t.primaryKey([
+                    self.nameColumn,
+                    self.foreignKeys.toolColumn,
+                    self.foreignKeys.tabColumn,
+                    self.foreignKeys.mapColumn,
+                    self.foreignKeys.gameColumn
+                ])
+                t.foreignKey(
+                    [
+                        self.foreignKeys.toolColumn,
+                        self.foreignKeys.tabColumn,
+                        self.foreignKeys.mapColumn,
+                        self.foreignKeys.gameColumn
+                    ],
+                    references: toolModel.table,
+                    [
+                        toolModel.nameColumn,
+                        toolModel.foreignKeys.tabColumn,
+                        toolModel.foreignKeys.mapColumn,
+                        toolModel.foreignKeys.gameColumn
+                    ],
+                    update: .cascade,
+                    delete: .cascade
                 )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+            }
+        )
     }
     
     final class ForeignKeys: Sendable {

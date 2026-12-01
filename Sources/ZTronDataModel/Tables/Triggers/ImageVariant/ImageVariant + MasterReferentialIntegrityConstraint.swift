@@ -1,33 +1,36 @@
 import Foundation
+@preconcurrency import SQLite
 
 extension ImageVariant {
-    func makeMasterReferentialIntegrityConstraintTrigger(for dbConnection: OpaquePointer) throws {
+    /// `master_referential_integrity_image_variant`: before an insert on `IMAGE_VARIANT`, the master must already be in
+    /// `VISUAL_MEDIA`, under the same gallery, tool, tab, map and game.
+    func makeMasterReferentialIntegrityConstraintTrigger(for dbConnection: Connection) throws {
         let imageVariant = DomainModel.imageVariant
         let image = DomainModel.visualMedia
-        
-        let createTriggerQuery = """
-            CREATE TRIGGER IF NOT EXISTS master_referential_integrity_image_variant
-            BEFORE INSERT ON \(imageVariant.tableName)
-            FOR EACH ROW
-            BEGIN
-                SELECT CASE
-                    WHEN NOT EXISTS (
-                        SELECT 1
-                        FROM \(image.tableName)
-                        WHERE
-                            \(image.nameColumn.template) = NEW.\(imageVariant.masterColumn.template) AND
-                            \(image.foreignKeys.galleryColumn.template) = NEW.\(imageVariant.foreignKeys.galleryColumn.template) AND
-                            \(image.foreignKeys.toolColumn.template) = NEW.\(imageVariant.foreignKeys.toolColumn.template) AND
-                            \(image.foreignKeys.tabColumn.template) = NEW.\(imageVariant.foreignKeys.tabColumn.template) AND
-                            \(image.foreignKeys.mapColumn.template) = NEW.\(imageVariant.foreignKeys.mapColumn.template) AND
-                            \(image.foreignKeys.gameColumn.template) = NEW.\(imageVariant.foreignKeys.gameColumn.template)
-                    )
-                    THEN
-                        RAISE(ABORT, 'Attempted to add a new image variant before inserting master into \(image.tableName)')
-                END;
-            END;
-        """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: createTriggerQuery)
+
+        let isMaster = image.nameColumn == NEW[imageVariant.masterColumn]
+        let sameGallery = image.foreignKeys.galleryColumn == NEW[imageVariant.foreignKeys.galleryColumn]
+        let sameTool = image.foreignKeys.toolColumn == NEW[imageVariant.foreignKeys.toolColumn]
+        let sameTab = image.foreignKeys.tabColumn == NEW[imageVariant.foreignKeys.tabColumn]
+        let sameMap = image.foreignKeys.mapColumn == NEW[imageVariant.foreignKeys.mapColumn]
+        let sameGame = image.foreignKeys.gameColumn == NEW[imageVariant.foreignKeys.gameColumn]
+
+        let masterExists = image.table
+            .filter(isMaster && sameGallery && sameTool && sameTab && sameMap && sameGame)
+            .exists
+
+        let createTriggerQuery = imageVariant.table.createTrigger(
+            "master_referential_integrity_image_variant",
+            ifNotExists: true,
+            .before,
+            .insert
+        ) {
+            caseWhen(
+                !masterExists.condition,
+                then: raise(.abort, "Attempted to add a new image variant before inserting master into \(image.tableName)")
+            ).end
+        }
+
+        try dbConnection.run(createTriggerQuery)
     }
 }

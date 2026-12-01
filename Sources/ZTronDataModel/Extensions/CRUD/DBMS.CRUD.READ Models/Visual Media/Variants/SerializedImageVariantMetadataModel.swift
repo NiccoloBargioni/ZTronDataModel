@@ -1,6 +1,5 @@
 import Foundation
 import SQLite
-import SQLite3
 
 /// - `IMAGE_VARIANT(master, slave, variant, bottomBarIcon, boundingFrameOriginX, boundingFrameOriginY, boundingFrameWidth, boundingFrameHeight, gallery, tool, tab, map, game)`
 public final class SerializedImageVariantMetadataModel: ReadImageOptional {
@@ -31,7 +30,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         tab: String,
         map: String,
         game: String
-    ) {
+    ) throws {
         self.master = master
         self.slave = slave
         self.variant = variant
@@ -45,7 +44,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
 
         if !((x == nil && y == nil && w == nil && h == nil) ||
              (x != nil && y != nil && w != nil && h != nil)) {
-            fatalError("x,y,w,h must either be all nil or all not nil for slave \(slave)")
+            throw SQLQueryError.readError(reason: "x,y,w,h must either be all nil or all not nil for slave \(slave)")
         }
         
         if let x = x, let y = y, let w = w, let h = h {
@@ -64,10 +63,10 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         self.game = game
     }
     
-    convenience internal init(_ fromRow: Row) {
+    convenience internal init(_ fromRow: Row) throws {
         let variant = DBMS.imageVariant
         
-        self.init(
+        try self.init(
             master: fromRow[variant.masterColumn],
             slave: fromRow[variant.slaveColumn],
             variant: fromRow[variant.variantColumn],
@@ -151,7 +150,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         private var boundingFrameOriginY: Double?
         private var boundingFrameWidth: Double?
         private var boundingFrameHeight: Double?
-        weak private var owner: SerializedImageVariantMetadataModel?
+        private let owner: SerializedImageVariantMetadataModel
         
         private var didBottomBarIconChange: Bool = false
         private var didGoBackBottomBarIconChange: Bool = false
@@ -181,10 +180,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         }
         
         public final func getPreviousBottomBarIcon() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `bottomBarIcon`.")
-            }
-            return owner.bottomBarIcon
+            return self.owner.bottomBarIcon
         }
         
         @discardableResult public final func withGoBackBottomBarIcon(_ newGoBackBottomBarIcon: String?) -> Self {
@@ -198,10 +194,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         }
         
         public final func getPreviousGoBackBottomBarIcon() -> String? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `goBackBottomBaricon`.")
-            }
-            return owner.goBackBottomBarIcon
+            return self.owner.goBackBottomBarIcon
         }
 
         @discardableResult public final func withOriginX(_ newOriginX: Double) -> Self {
@@ -216,10 +209,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         }
         
         public final func getPreviousOriginX() -> Double? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `origin.x`.")
-            }
-            return owner.boundingFrame?.origin.x
+            return self.owner.boundingFrame?.origin.x
         }
 
         
@@ -236,10 +226,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
 
         
         public final func getPreviousOriginY() -> Double? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `origin.y`.")
-            }
-            return owner.boundingFrame?.origin.y
+            return self.owner.boundingFrame?.origin.y
         }
         
         @discardableResult public final func withOrigin(_ origin: CGPoint?) -> Self {
@@ -256,10 +243,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         }
         
         public final func getPreviousOrigin() -> CGPoint? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `origin`.")
-            }
-            return owner.boundingFrame?.origin
+            return self.owner.boundingFrame?.origin
 
         }
         
@@ -279,10 +263,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         }
         
         public final func getPreviousWidth() -> Double? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `size.width`.")
-            }
-            return owner.boundingFrame?.size.width
+            return self.owner.boundingFrame?.size.width
         }
         
         @discardableResult public final func withHeight(_ newHeight: Double) -> Self {
@@ -298,10 +279,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         }
         
         public final func getPreviousHeight() -> Double? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `size.height`.")
-            }
-            return owner.boundingFrame?.size.height
+            return self.owner.boundingFrame?.size.height
         }
         
         @discardableResult public final func withSize(_ size: CGSize?) -> Self {
@@ -322,10 +300,7 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         }
         
         public final func getPreviousSize() -> CGSize? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `size`.")
-            }
-            return owner.boundingFrame?.size
+            return self.owner.boundingFrame?.size
         }
 
         
@@ -374,63 +349,38 @@ public final class SerializedImageVariantMetadataModel: ReadImageOptional {
         }
         
         public final func getSlave() -> String {
-            guard let owner = self.owner else {
-                fatalError("Failed to retain reference to owner before committing the draft.")
-            }
-            
-            return owner.slave
+            return self.owner.slave
         }
         
         public final func getMaster() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `master`.")
-            }
-            return owner.master
+            return self.owner.master
         }
                 
         public final func getGallery() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `gallery`.")
-            }
-            return owner.gallery
+            return self.owner.gallery
         }
         
         public final func getTool() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tool`.")
-            }
-            return owner.tool
+            return self.owner.tool
         }
         
         public final func getTab() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tab`.")
-            }
-            return owner.tab
+            return self.owner.tab
         }
         
         public final func getMap() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `map`.")
-            }
-            return owner.map
+            return self.owner.map
         }
         
         public final func getGame() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `game`.")
-            }
-            return owner.game
+            return self.owner.game
         }
         
-        internal final func getImmutableCopy() -> SerializedImageVariantMetadataModel {
-            guard let owner = self.owner else {
-                fatalError("Failed to retain reference to owner before committing the draft.")
-            }
+        /// - Throws: `SQLQueryError.readError` when the draft sets only some of the bounding frame's origin and size.
+        internal final func getImmutableCopy() throws -> SerializedImageVariantMetadataModel {
+            let owner = self.owner
             
-            assert((self.boundingFrameOriginX == nil && self.boundingFrameOriginY == nil && self.boundingFrameWidth == nil && self.boundingFrameHeight == nil) || (self.boundingFrameOriginX != nil && self.boundingFrameOriginY != nil && self.boundingFrameWidth != nil && self.boundingFrameHeight != nil))
-            
-            return .init(
+            return try .init(
                 master: owner.master,
                 slave: owner.slave,
                 variant: owner.variant,

@@ -1692,6 +1692,14 @@ After Phase D of the fork plan.
 4. Every later schema change is a migration. The existing suite runs against
    `Tests/Dump/ztron_dump.sqlite3` after a fake-initial migrate.
 
+Interim state (added 2026-11-28): until this package exists, ZTronDataModel tracks its
+schema in `PRAGMA user_version` with `SchemaMigrator`
+(`Sources/ZTronDataModel/Migrations/SchemaMigrator.swift`), run by `make()`. Version 1
+fixes the trigger and CHECK bugs of the original schema. `0001_initial` must describe the
+schema at `SchemaMigrator.latestVersion`, and step 3 must run `SchemaMigrator` first (or
+refuse to fake-apply on a database below that version): fake-initial looks at table names
+only, so it would record a version-0 database, buggy triggers included, as up to date.
+
 ---
 
 ## 12. Risks and decisions already made

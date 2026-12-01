@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 /// - `MAP(name, position, game)`
@@ -36,24 +35,27 @@ public final class Map: DBTableCreator {
         self.foreignKeys = Map.ForeignKeys()
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
+    func makeTable(for dbConnection: Connection) throws {
         let gameModel = DomainModel.game
 
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.nameColumn.template) TEXT NOT NULL,
-                    \(self.positionColumn.template) INT NOT NULL CHECK(\(self.positionColumn.template) >= 0),
-                    \(self.foreignKeys.gameColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (
-                        \(self.nameColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ),
-                    FOREIGN KEY (\(self.foreignKeys.gameColumn.template)) REFERENCES \(gameModel.tableName)(\(gameModel.nameColumn.template)) ON DELETE CASCADE ON UPDATE CASCADE
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.nameColumn)
+                t.column(self.positionColumn, check: self.positionColumn >= 0)
+                t.column(self.foreignKeys.gameColumn)
+                t.primaryKey([
+                    self.nameColumn,
+                    self.foreignKeys.gameColumn
+                ])
+                t.foreignKey(
+                    self.foreignKeys.gameColumn,
+                    references: gameModel.table,
+                    gameModel.nameColumn,
+                    update: .cascade,
+                    delete: .cascade
                 )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+            }
+        )
        
     }
     

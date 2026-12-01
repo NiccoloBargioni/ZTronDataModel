@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 /// - `MAP(name, position, assetsImageName, game)`
@@ -65,7 +64,7 @@ public final class SerializedMapModel: ReadMapOptional, ObservableObject {
     }
     
     public final class WritableDraft {
-        weak private var owner: SerializedMapModel?
+        private let owner: SerializedMapModel
         private var position: Int
         
         private var didPositionUpdate: Bool = false
@@ -76,8 +75,7 @@ public final class SerializedMapModel: ReadMapOptional, ObservableObject {
         }
         
         public final func getName() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.name
+            return self.owner.name
         }
         
         @discardableResult public final func withUpdatedPosition(_ newPosition: Int) -> WritableDraft {
@@ -94,8 +92,7 @@ public final class SerializedMapModel: ReadMapOptional, ObservableObject {
         }
         
         public final func getPreviousPosition() -> Int {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.position
+            return self.owner.position
         }
 
         
@@ -105,7 +102,7 @@ public final class SerializedMapModel: ReadMapOptional, ObservableObject {
         
                 
         internal final func getImmutableCopy() -> SerializedMapModel {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to mutable parent of type \(String(describing: SerializedGameModel.self))") }
+            let owner = self.owner
             return SerializedMapModel(
                 name: owner.getName(),
                 position: self.position,

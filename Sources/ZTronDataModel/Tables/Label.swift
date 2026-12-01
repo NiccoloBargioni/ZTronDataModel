@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 @preconcurrency import SQLite
 
 /// - `LABEL(label, isActive, icon, assetsImageName, textColorHex, backgroundColorHex, opacity, maxAABBOriginX, maxAABBOriginY, maxAABBWidth, maxAABBHeight, image, gallery, tool, tab, map, game)`
@@ -62,57 +61,60 @@ public final class Label: DBTableCreator {
         self.foreignKeys = Label.ForeignKeys()
     }
     
-    func makeTable(for dbConnection: OpaquePointer) throws {
+    func makeTable(for dbConnection: Connection) throws {
         let imageModel = DomainModel.visualMedia
         
-        let tableCreationStatement =
-            """
-                CREATE TABLE IF NOT EXISTS \(self.tableName) (
-                    \(self.labelColumn.template) TEXT NOT NULL,
-                    \(self.isActiveColumn.template) INTEGER NOT NULL,
-                    \(self.iconColumn.template) TEXT,
-                    \(self.assetsImageNameColumn.template) TEXT,
-                    \(self.textColorHexColumn.template) TEXT NOT NULL,
-                    \(self.backgroundColorHexColumn.template) TEXT NOT NULL,
-                    \(self.opacityColumn.template) REAL NOT NULL CHECK(\(self.opacityColumn.template) BETWEEN 0 AND 1),
-                    \(self.maxAABBOriginXColumn.template) REAL,
-                    \(self.maxAABBOriginYColumn.template) REAL,
-                    \(self.maxAABBWidthColumn.template) REAL,
-                    \(self.maxAABBHeightColumn.template) REAL,
-                    \(self.foreignKeys.imageColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.galleryColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.tabColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.toolColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.mapColumn.template) TEXT NOT NULL,
-                    \(self.foreignKeys.gameColumn.template) TEXT NOT NULL,
-                    PRIMARY KEY (
-                        \(self.labelColumn.template),
-                        \(self.foreignKeys.imageColumn.template),
-                        \(self.foreignKeys.galleryColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ),
-                    FOREIGN KEY (
-                        \(self.foreignKeys.imageColumn.template),
-                        \(self.foreignKeys.galleryColumn.template),
-                        \(self.foreignKeys.tabColumn.template),
-                        \(self.foreignKeys.toolColumn.template),
-                        \(self.foreignKeys.mapColumn.template),
-                        \(self.foreignKeys.gameColumn.template)
-                    ) REFERENCES \(imageModel.tableName) (
-                        \(imageModel.nameColumn.template),
-                        \(imageModel.foreignKeys.galleryColumn.template),
-                        \(imageModel.foreignKeys.tabColumn.template),
-                        \(imageModel.foreignKeys.toolColumn.template),
-                        \(imageModel.foreignKeys.mapColumn.template),
-                        \(imageModel.foreignKeys.gameColumn.template)
-                    ) ON DELETE CASCADE ON UPDATE CASCADE
+        try dbConnection.run(
+            self.table.create(ifNotExists: true) { t in
+                t.column(self.labelColumn)
+                t.column(self.isActiveColumn)
+                t.column(self.iconColumn)
+                t.column(self.assetsImageNameColumn)
+                t.column(self.textColorHexColumn)
+                t.column(self.backgroundColorHexColumn)
+                t.column(self.opacityColumn, check: (0.0...1.0) ~= self.opacityColumn)
+                t.column(self.maxAABBOriginXColumn)
+                t.column(self.maxAABBOriginYColumn)
+                t.column(self.maxAABBWidthColumn)
+                t.column(self.maxAABBHeightColumn)
+                t.column(self.foreignKeys.imageColumn)
+                t.column(self.foreignKeys.galleryColumn)
+                t.column(self.foreignKeys.tabColumn)
+                t.column(self.foreignKeys.toolColumn)
+                t.column(self.foreignKeys.mapColumn)
+                t.column(self.foreignKeys.gameColumn)
+                t.primaryKey([
+                    self.labelColumn,
+                    self.foreignKeys.imageColumn,
+                    self.foreignKeys.galleryColumn,
+                    self.foreignKeys.tabColumn,
+                    self.foreignKeys.toolColumn,
+                    self.foreignKeys.mapColumn,
+                    self.foreignKeys.gameColumn
+                ])
+                t.foreignKey(
+                    [
+                        self.foreignKeys.imageColumn,
+                        self.foreignKeys.galleryColumn,
+                        self.foreignKeys.tabColumn,
+                        self.foreignKeys.toolColumn,
+                        self.foreignKeys.mapColumn,
+                        self.foreignKeys.gameColumn
+                    ],
+                    references: imageModel.table,
+                    [
+                        imageModel.nameColumn,
+                        imageModel.foreignKeys.galleryColumn,
+                        imageModel.foreignKeys.tabColumn,
+                        imageModel.foreignKeys.toolColumn,
+                        imageModel.foreignKeys.mapColumn,
+                        imageModel.foreignKeys.gameColumn
+                    ],
+                    update: .cascade,
+                    delete: .cascade
                 )
-            """
-        
-        try DBMS.performSQLStatement(for: dbConnection, query: tableCreationStatement)
+            }
+        )
         try self.makeMaxAABBNotNullConstraint(for: dbConnection)
         try self.forbidLabelOnVideo(for: dbConnection)
     }

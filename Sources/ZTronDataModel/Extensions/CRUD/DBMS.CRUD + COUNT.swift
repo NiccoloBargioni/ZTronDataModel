@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 extension CRUD {
@@ -15,8 +14,8 @@ extension CRUD {
     
     // MARK: GAMES
     public static func countGamesForStudio(for dbConnection: Connection, studio: String) throws -> Int {
-        let studios = DBMS.studio
-        let countGamesForStudioQuery = studios.table.where(studios.nameColumn == studio).count
+        let games = DBMS.game
+        let countGamesForStudioQuery = games.table.where(games.foreignKeys.studioColumn == studio.lowercased()).count
         
         return try dbConnection.scalar(countGamesForStudioQuery)
     }
@@ -24,10 +23,10 @@ extension CRUD {
     
     // MARK: GAMES
     public static func countGames(for dbConnection: Connection,) throws -> Int {
-        let studios = DBMS.studio
-        let countGamesForStudioQuery = studios.table.count
+        let games = DBMS.game
+        let countGamesQuery = games.table.count
         
-        return try dbConnection.scalar(countGamesForStudioQuery)
+        return try dbConnection.scalar(countGamesQuery)
     }
 
     
@@ -326,49 +325,21 @@ extension CRUD {
         gallery: String,
         image: String
     ) throws -> Int {
-        let outline = DBMS.outline
-        let boundingCircle = DBMS.boundingCircle
-        let label = DBMS.label
+        var total: Int = 0
 
-        return try DBMS.performCountStatement(
-            for: dbConnection.handle,
-            query: """
-            WITH AGGREGATED_COUNTS(Counts) AS (
-                SELECT COUNT(*) AS Counts
-                FROM \(outline.tableName)
-                WHERE
-                    \(outline.tableName).\(outline.foreignKeys.gameColumn) = \(game.withQuotes()) AND
-                    \(outline.tableName).\(outline.foreignKeys.mapColumn) = \(map.withQuotes()) AND
-                    \(outline.tableName).\(outline.foreignKeys.tabColumn) = \(tab.withQuotes()) AND
-                    \(outline.tableName).\(outline.foreignKeys.toolColumn) = \(tool.withQuotes()) AND
-                    \(outline.tableName).\(outline.foreignKeys.galleryColumn) = \(gallery.withQuotes()) AND
-                    \(outline.tableName).\(outline.foreignKeys.imageColumn) = \(image.withQuotes())
-                UNION ALL
-                SELECT COUNT(*) AS Counts
-                FROM \(boundingCircle.tableName)
-                WHERE
-                    \(boundingCircle.tableName).\(boundingCircle.foreignKeys.gameColumn) = \(game.withQuotes()) AND
-                    \(boundingCircle.tableName).\(boundingCircle.foreignKeys.mapColumn) = \(map.withQuotes()) AND
-                    \(boundingCircle.tableName).\(boundingCircle.foreignKeys.tabColumn) = \(tab.withQuotes()) AND
-                    \(boundingCircle.tableName).\(boundingCircle.foreignKeys.toolColumn) = \(tool.withQuotes()) AND
-                    \(boundingCircle.tableName).\(boundingCircle.foreignKeys.galleryColumn) = \(gallery.withQuotes()) AND
-                    \(boundingCircle.tableName).\(boundingCircle.foreignKeys.imageColumn) = \(image.withQuotes())
-                UNION ALL
-                SELECT COUNT(*) AS Counts
-                FROM \(label.tableName)
-                WHERE
-                    \(label.tableName).\(label.foreignKeys.gameColumn) = \(game.withQuotes()) AND
-                    \(label.tableName).\(label.foreignKeys.mapColumn) = \(map.withQuotes()) AND
-                    \(label.tableName).\(label.foreignKeys.tabColumn) = \(tab.withQuotes()) AND
-                    \(label.tableName).\(label.foreignKeys.toolColumn) = \(tool.withQuotes()) AND
-                    \(label.tableName).\(label.foreignKeys.galleryColumn) = \(gallery.withQuotes()) AND
-                    \(label.tableName).\(label.foreignKeys.imageColumn) = \(image.withQuotes())
+        // One savepoint so that the three counts read the same snapshot, as the single statement this replaces did.
+        // Inside a caller's transaction it nests; outside, it is a read transaction of its own.
+        try dbConnection.savepoint {
+            total = try Self.countOutlinesForImage(
+                for: dbConnection, game: game, map: map, tab: tab, tool: tool, gallery: gallery, image: image
+            ) + Self.countBoundingCirclesForImage(
+                for: dbConnection, game: game, map: map, tab: tab, tool: tool, gallery: gallery, image: image
+            ) + Self.countLabelsForImage(
+                for: dbConnection, game: game, map: map, tab: tab, tool: tool, gallery: gallery, image: image
             )
+        }
 
-            SELECT SUM(Counts) AS TotalCount
-            FROM AGGREGATED_COUNTS;
-        """
-        )
+        return total
     }
 }
 

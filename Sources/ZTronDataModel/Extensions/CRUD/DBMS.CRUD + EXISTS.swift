@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 extension CRUD {
@@ -307,11 +306,7 @@ extension CRUD {
             toolModel.foreignKeys.gameColumn == game
         )
         
-        let tabs = try dbConnection.prepare(allTabsForToolQuery).map { tabRow in
-            return SerializedTabModel(tabRow)
-        }
-        
-        return tabs.count > 0
+        return try dbConnection.scalar(allTabsForToolQuery.count) > 0
     }
     
     

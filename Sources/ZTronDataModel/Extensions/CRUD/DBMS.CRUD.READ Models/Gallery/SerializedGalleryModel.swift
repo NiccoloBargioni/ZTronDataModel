@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 /// - `GALLERY(name, position, assetsImageName, tool, tab, map, game)`
@@ -94,7 +93,7 @@ public final class SerializedGalleryModel: ReadGalleryOptional {
         private var didPositionChange: Bool = false
         private var didAssetsImageNameChange: Bool = false
         
-        weak private var owner: SerializedGalleryModel?
+        private let owner: SerializedGalleryModel
         
         fileprivate init(_ parent: SerializedGalleryModel) {
             self.name = parent.name
@@ -104,7 +103,7 @@ public final class SerializedGalleryModel: ReadGalleryOptional {
         }
         
         @discardableResult public final func withName(_ name: String) -> Self {
-            if self.name != name {
+            if self.name != name.lowercased() {
                 self.name = name.lowercased()
                 self.didNameChange = true
             }
@@ -120,8 +119,7 @@ public final class SerializedGalleryModel: ReadGalleryOptional {
         }
         
         public final func getPreviousName() -> String {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to original copy before committing draft.") }
-            return owner.getName()
+            return self.owner.getName()
         }
         
         @discardableResult public final func withPosition(_ position: Int) -> Self {
@@ -141,10 +139,7 @@ public final class SerializedGalleryModel: ReadGalleryOptional {
         }
         
         public final func getPreviousPosition() -> Int {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `position`.")
-            }
-            return owner.position
+            return self.owner.position
         }
         
         @discardableResult public final func withAssetsImageName(_ assetsImageName: String?) -> Self {
@@ -165,44 +160,27 @@ public final class SerializedGalleryModel: ReadGalleryOptional {
         }
 
         public final func getPreviousAssetsImageName() -> String? {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `assetsImageName`.")
-            }
-            return owner.assetsImageName
+            return self.owner.assetsImageName
         }
                 
         public final func getTool() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tool`.")
-            }
-            return owner.tool
+            return self.owner.tool
         }
         
         public final func getTab() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `tab`.")
-            }
-            return owner.tab
+            return self.owner.tab
         }
         
         public final func getMap() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `map`.")
-            }
-            return owner.map
+            return self.owner.map
         }
         
         public final func getGame() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `game`.")
-            }
-            return owner.game
+            return self.owner.game
         }
         
         internal final func getImmutableCopy() -> SerializedGalleryModel {
-            guard let owner = self.owner else {
-                fatalError("Attempted to create an immutable copy after parent was already released.")
-            }
+            let owner = self.owner
             
             return SerializedGalleryModel(
                 name: self.name,

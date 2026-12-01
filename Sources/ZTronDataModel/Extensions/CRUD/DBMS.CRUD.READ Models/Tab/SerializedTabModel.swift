@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 import SQLite
 
 /// - `TAB(name, position, iconName, map, game)`
@@ -87,7 +86,7 @@ public final class SerializedTabModel: Hashable, Sendable, ObservableObject {
     }
     
     public final class WritableDraft {
-        weak private var owner: SerializedTabModel?
+        private let owner: SerializedTabModel
         private var position: Int
         private var name: String
         private var rating: Int
@@ -117,15 +116,12 @@ public final class SerializedTabModel: Hashable, Sendable, ObservableObject {
         
         
         public final func getPreviousPosition() -> Int {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `position`.")
-            }
-            return owner.position
+            return self.owner.position
         }
         
         
         @discardableResult public final func withName(_ name: String) -> Self {
-            if self.name != name {
+            if self.name != name.lowercased() {
                 self.name = name.lowercased()
                 self.didNameUpdate = true
             }
@@ -137,10 +133,7 @@ public final class SerializedTabModel: Hashable, Sendable, ObservableObject {
         }
         
         public final func getPreviousName() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `name`.")
-            }
-            return owner.name
+            return self.owner.name
         }
         
         
@@ -174,21 +167,15 @@ public final class SerializedTabModel: Hashable, Sendable, ObservableObject {
         
         
         public final func getGame() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `game`.")
-            }
-            return owner.game
+            return self.owner.game
         }
 
         public final func getMap() -> String {
-            guard let owner = self.owner else {
-                fatalError("Unable to retain reference of master before reading `map`.")
-            }
-            return owner.map
+            return self.owner.map
         }
 
         internal final func getImmutableCopy() -> SerializedTabModel {
-            guard let owner = self.owner else { fatalError("Failed to retain reference to mutable parent of type \(String(describing: SerializedTabModel.self))") }
+            let owner = self.owner
             
             return SerializedTabModel(
                 name: self.name,
