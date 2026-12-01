@@ -18,7 +18,7 @@ let package = Package(
             // Dependencies declare other packages that this package depends on.
             .package(
                 url: "https://github.com/NiccoloBargioni/ZTronSQLiteSwift.git",
-                revision: "7823129374ba7305b910503ad40d9c371f9644e5"
+                branch: "main"
             )
         ],
     targets: [
