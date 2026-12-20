@@ -1,6 +1,7 @@
 import XCTest
 import SQLite
 @testable import ZTronDataModel
+@testable import ZTronSQLiteUtilities
 
 /// Production saw "database is locked" crashes when ZTronHomePageModel.loadGames, ZTronMapSelection and
 /// ZTronMapToolsPicker each opened their own connection and began an exclusive transaction at the same time.

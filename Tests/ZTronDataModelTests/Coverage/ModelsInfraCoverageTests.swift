@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 import SQLite
 @testable import ZTronDataModel
+@testable import ZTronSQLiteUtilities
 
 /// Coverage of the READ models (`Serialized*Model`, their drafts and sets, `AnySerializedVisualMediaModel`), of the small
 /// extensions (`String`, `Array`, `Connection`), and of the infrastructure (`DBMS`, `DBMSService`, `DBConnectionCache`,

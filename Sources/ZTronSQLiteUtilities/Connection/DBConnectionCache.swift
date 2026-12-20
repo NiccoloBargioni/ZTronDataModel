@@ -11,6 +11,15 @@ import Foundation
 /// `Connection.transaction(_:block:)` keeps that queue for the whole transaction, so another thread waits for the
 /// transaction to end instead of interleaving its statements with it.
 ///
+/// ## One slot per database
+///
+/// Connections are keyed by the path of their file, standardized and with symbolic links resolved, so two paths that
+/// reach the same file share one connection, and different files never do. Each file has a slot of its own, with its
+/// own lock: opening, checking or closing the connection to one database never waits for another database. The
+/// registry's lock guards the table of slots only, and is never held while a file is opened or closed. A slot is
+/// created by the first request for its file and kept for the life of the process, so that every thread asking for
+/// that file meets on the same lock.
+///
 /// ## Locks
 ///
 /// SQLite takes a file lock only while a statement or a transaction is running; an idle connection in autocommit
@@ -42,46 +51,58 @@ internal final class DBConnectionCache: @unchecked Sendable {
         let inode: UInt64
     }
 
-    private let lock = NSLock()
-    private var entries: [String: Entry] = [:]
-    private var terminationObservers: [NSObjectProtocol] = []
+    /// The cache of one database file.
+    private final class Slot: @unchecked Sendable {
+        let lock = NSLock()
+        /// The connection to the file, once opened. Guarded by `lock`.
+        var entry: Entry?
+    }
 
-    private init() { }
+    /// Guards `slots`, and nothing else.
+    private let lock = NSLock()
+    private var slots: [String: Slot] = [:]
+    private let terminationObservers: [NSObjectProtocol]
+
+    private init() {
+        self.terminationObservers = Self.observeTermination()
+    }
 
     /// Returns the connection to the database at `path`, opening and configuring it only the first time.
     ///
     /// If the file at `path` was deleted or replaced since the connection was opened (for example by copying a
     /// prepopulated database over it), the stale connection is dropped and a new one is opened on the current file.
     internal func connection(at path: String, caller: String) throws -> Connection {
-        let key = Self.key(for: path)
+        let slot = self.slot(for: Self.key(for: path))
 
-        self.lock.lock()
-        defer { self.lock.unlock() }
+        slot.lock.lock()
+        defer { slot.lock.unlock() }
 
-        if let entry = self.entries[key] {
+        if let entry = slot.entry {
             if entry.fileIdentity == nil || entry.fileIdentity == Self.fileIdentity(at: path) {
                 return entry.connection
             }
 
-            self.entries[key] = nil
+            slot.entry = nil
         }
 
         let connection = try Self.makeConnection(at: path, caller: caller)
-        self.entries[key] = Entry(connection: connection, fileIdentity: Self.fileIdentity(at: path))
-        self.registerTerminationObserversIfNeeded()
+        slot.entry = Entry(connection: connection, fileIdentity: Self.fileIdentity(at: path))
 
         return connection
     }
 
     /// Whether the cache currently holds a connection to the database at `path`.
     internal func hasConnection(at path: String) -> Bool {
-        self.lock.lock()
-        defer { self.lock.unlock() }
+        guard let slot = self.existingSlot(for: Self.key(for: path)) else { return false }
 
-        return self.entries[Self.key(for: path)] != nil
+        slot.lock.lock()
+        defer { slot.lock.unlock() }
+
+        return slot.entry != nil
     }
 
-    /// Drops the cached connection to the database at `path`, if any.
+    /// Drops the cached connection to the database at `path`, if any. Connections to other databases are not
+    /// affected.
     ///
     /// When nothing else holds the connection it is closed immediately, and an error closing it is thrown.
     /// Otherwise it closes as soon as the last holder releases it; it is never closed from under a holder, since
@@ -89,22 +110,16 @@ internal final class DBConnectionCache: @unchecked Sendable {
     ///
     /// - Returns: `true` if the connection was closed now, `false` if there was none or it is still in use.
     @discardableResult internal func close(at path: String) throws -> Bool {
-        self.lock.lock()
-        var connection = self.entries.removeValue(forKey: Self.key(for: path))?.connection
-        self.lock.unlock()
+        guard let slot = self.existingSlot(for: Self.key(for: path)) else { return false }
 
+        var connection = Self.takeConnection(from: slot)
         return try Self.closeIfUnused(&connection)
     }
 
     /// Drops every cached connection. See `close(at:)`.
     internal func closeAll() {
-        self.lock.lock()
-        var connections = self.entries.values.map(\.connection)
-        self.entries.removeAll()
-        self.lock.unlock()
-
-        while !connections.isEmpty {
-            var connection: Connection? = connections.removeLast()
+        for slot in self.allSlots() {
+            var connection = Self.takeConnection(from: slot)
             _ = try? Self.closeIfUnused(&connection)
         }
     }
@@ -114,15 +129,61 @@ internal final class DBConnectionCache: @unchecked Sendable {
     /// could not be rolled back. Releasing the last reference closes it, and closing rolls back any open
     /// transaction and releases its locks.
     internal func discard(_ connection: Connection) {
-        self.lock.lock()
-        defer { self.lock.unlock() }
+        for slot in self.allSlots() {
+            slot.lock.lock()
+            let isCached = slot.entry?.connection === connection
 
-        if let key = self.entries.first(where: { $0.value.connection === connection })?.key {
-            self.entries[key] = nil
+            if isCached {
+                slot.entry = nil
+            }
+
+            slot.lock.unlock()
+
+            if isCached {
+                return
+            }
         }
     }
 
     // MARK: - Private
+
+    /// The slot of the file whose key is `key`, created if this is the first request for that file.
+    private func slot(for key: String) -> Slot {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+
+        if let slot = self.slots[key] {
+            return slot
+        }
+
+        let slot = Slot()
+        self.slots[key] = slot
+        return slot
+    }
+
+    private func existingSlot(for key: String) -> Slot? {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+
+        return self.slots[key]
+    }
+
+    private func allSlots() -> [Slot] {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+
+        return Array(self.slots.values)
+    }
+
+    /// Empties `slot` and returns the connection it held, if any.
+    private static func takeConnection(from slot: Slot) -> Connection? {
+        slot.lock.lock()
+        defer { slot.lock.unlock() }
+
+        let connection = slot.entry?.connection
+        slot.entry = nil
+        return connection
+    }
 
     /// Closes `connection` if the caller's reference is the only one, and drops the reference either way.
     private static func closeIfUnused(_ connection: inout Connection?) throws -> Bool {
@@ -170,10 +231,8 @@ internal final class DBConnectionCache: @unchecked Sendable {
         return FileIdentity(device: device, inode: inode)
     }
 
-    /// Must be called with `lock` held.
-    private func registerTerminationObserversIfNeeded() {
-        guard self.terminationObservers.isEmpty else { return }
-
+    /// Drops every connection when the app is about to terminate.
+    private static func observeTermination() -> [NSObjectProtocol] {
         // The raw names of `UIApplication.willTerminateNotification` and `NSApplication.willTerminateNotification`,
         // so that this module needs neither UIKit nor AppKit, nor main-actor isolation to read them.
         let names = [
@@ -181,7 +240,7 @@ internal final class DBConnectionCache: @unchecked Sendable {
             Notification.Name("NSApplicationWillTerminateNotification"),
         ]
 
-        self.terminationObservers = names.map { name in
+        return names.map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
                 DBConnectionCache.shared.closeAll()
             }

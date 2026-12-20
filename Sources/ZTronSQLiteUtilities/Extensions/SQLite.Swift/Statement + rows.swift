@@ -1,7 +1,7 @@
 import Foundation
 @preconcurrency import SQLite
 
-internal extension Connection {
+public extension Connection {
     /// Runs the typed `query` to the end and returns every row, as one atomic read.
     ///
     /// The connection is shared by every thread of the process. SQLite.swift serializes it one step at a time, so a
@@ -25,8 +25,10 @@ internal extension Connection {
 
         return rows
     }
+}
 
 
+package extension Connection {
     /// `readAll(_:)` followed by `decode` on every row; any error is reported as `SQLQueryError.genericError`, as
     /// the hand-written readers this replaced did.
     func readRows<T>(

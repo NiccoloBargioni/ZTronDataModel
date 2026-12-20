@@ -6,6 +6,52 @@ This package also defines triggers that propagate updates and deletion appropria
 
 Each table is thoroughly documented in its own swift file, as well as their respective triggers, with expected behavior and a list of constraints that are expected to be satisfied throughout the whole app but aren't enforced via SQL, and those that are. 
 
+## Products
+
+The package offers two libraries; depend on the one you need:
+
+| Product | Contents |
+| --- | --- |
+| `ZTronSQLiteUtilities` | The SQLite utilities only: one shared connection per database file, `DBMSService` and its transactions, `SQLQueryError`, `Connection.readAll(_:)` and the query helpers. No ZTron table, CRUD operation or model. |
+| `ZTronDataModel` | The ZTron tables and triggers, the CRUD API, the serialized models and `DBMS`. It includes and re-exports `ZTronSQLiteUtilities`, so `import ZTronDataModel` gives access to everything, as before the split. |
+
+```swift
+.product(name: "ZTronSQLiteUtilities", package: "ZTronDataModel") // SQLite utilities only
+.product(name: "ZTronDataModel", package: "ZTronDataModel")       // ZTron schema, CRUD and models, plus the utilities
+```
+
+## Several databases
+
+Each database file gets one shared connection for the whole process, keyed by its path. `openSecondaryDB(dbName:caller:)` returns the shared connection to another database in the documents directory, and `transaction(dbName:...)` runs a transaction on it:
+
+```swift
+let favorites = try DBMS.openSecondaryDB(dbName: "favorites.sqlite3", caller: #function)
+
+try DBMS.transaction(dbName: "favorites.sqlite3") { db in
+    // ...
+    return .commit
+}
+
+try DBMS.closeSecondaryDB(dbName: "favorites.sqlite3") // before deleting or replacing the file
+```
+
+A transaction locks only the database it runs on: transactions on other databases go on in the meantime. A transaction on another database can run inside one, but inside the inner transaction do not use the outer database's connection (SQLite.swift stops the process), and nest databases in the same order everywhere (two threads nesting them in opposite orders deadlock).
+
+An app that needs only the utilities defines its own service:
+
+```swift
+import SQLite
+import ZTronSQLiteUtilities
+
+enum NotesDatabase: DBMSService {
+    static let DB_NAME = "notes.sqlite3"
+
+    static func openDB(caller: String) throws -> Connection {
+        return try Self.openSecondaryDB(dbName: Self.DB_NAME, caller: caller)
+    }
+}
+```
+
 ## Usage Warnings
 
 The structure of the tables is subject to variations. The programmer commits to the interfaces defined under ZTronDataModel / Extentions / CRUD / CRUD.READ Models, in the sense that existing fields will be supported long term and not be removed, and their semantics and representation will not be altered. Though, the owner grants himself the right to add new fields in the future to such interfaces.
